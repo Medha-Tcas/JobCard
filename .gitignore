@@ -1,0 +1,12 @@
+# Apps Script local tooling
+.clasp.json
+.clasprc.json
+node_modules/
+
+# OS / editor noise
+Thumbs.db
+Desktop.ini
+.DS_Store
+*.swp
+.vscode/
+.idea/

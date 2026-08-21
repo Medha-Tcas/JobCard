@@ -1,0 +1,2022 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <base target="_top">
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500;600&display=swap" rel="stylesheet">
+    <style>
+      body { font-family: 'Inter', system-ui, sans-serif; }
+      .font-display { font-family: 'Space Grotesk', 'Inter', sans-serif; }
+      .font-mono { font-family: 'IBM Plex Mono', monospace; }
+
+      /* Signal-lamp status dot */
+      .signal-dot { width: 9px; height: 9px; border-radius: 999px; display: inline-block; position: relative; flex-shrink: 0; }
+      .signal-dot::after { content: ''; position: absolute; inset: -3px; border-radius: 999px; opacity: .35; }
+      .signal-open { background: #D97706; box-shadow: 0 0 0 2px rgba(217,119,6,0.15); }
+      .signal-open::after { background: #D97706; animation: pulse-ring 2s ease-out infinite; }
+      .signal-closed { background: #059669; }
+      .signal-closed::after { background: #059669; opacity: .18; }
+      @keyframes pulse-ring { 0% { transform: scale(0.8); opacity: .5; } 100% { transform: scale(1.9); opacity: 0; } }
+
+      /* Track-line divider under header */
+      .rail-line { height: 2px; background: linear-gradient(90deg, #D97706 0%, rgba(217,119,6,0.15) 45%, transparent 75%); }
+
+      /* Drawer */
+      #editorDrawer.hidden { display: none; }
+      #drawerPanel { transition: transform .32s cubic-bezier(.4,0,.2,1); }
+      #drawerBackdrop { transition: opacity .32s ease; }
+
+      ::-webkit-scrollbar { width: 8px; height: 8px; }
+      ::-webkit-scrollbar-thumb { background: #E2E4E9; border-radius: 999px; }
+      ::-webkit-scrollbar-track { background: transparent; }
+    </style>
+    <script>
+      // Populated server-side via doGet(e) when a notification's "Actionable Link"
+      // (webAppUrl?job=<jobNo>) is opened, so the matching case auto-opens on load.
+      const INITIAL_JOB_NO = "<?= initialJobNo ?>";
+
+      let allReports = [];
+      let currentStatusFilter = 'all';   // all | closed | open
+      let currentSectionFilter = 'ALL';
+      let currentFilteredList = [];
+      let displayLimit = 24;
+      const PAGE_SIZE = 24;
+      let sectionsList = [];
+      let locoShedsList = [];
+
+      window.onload = function() {
+        loadReportsList();
+        loadSectionsList();
+        loadLocoShedsList();
+        document.addEventListener('keydown', function(e) {
+          if (e.key === 'Escape') {
+            closeEditorDrawer();
+            closeWorkClearanceForm();
+            closeSettingsMenu();
+          }
+        });
+        document.addEventListener('click', function(e) {
+          const menu = document.getElementById('settingsMenu');
+          const btn = document.getElementById('settingsMenuBtn');
+          if (!menu.classList.contains('hidden') && !menu.contains(e.target) && !btn.contains(e.target)) {
+            closeSettingsMenu();
+          }
+        });
+      };
+
+      function toggleSettingsMenu(event) {
+        event.stopPropagation();
+        document.getElementById('settingsMenu').classList.toggle('hidden');
+      }
+
+      function closeSettingsMenu() {
+        document.getElementById('settingsMenu').classList.add('hidden');
+      }
+
+      function escapeHtml(str) {
+        return String(str)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+      }
+
+      // Sections are discovered dynamically from the spreadsheet's own tabs (see
+      // getSectionsList() in Code.js), so a newly registered section shows up here
+      // without any code change. preferredFormValue re-selects a just-created section.
+      function loadSectionsList(preferredFormValue) {
+        google.script.run
+          .withSuccessHandler(function(sections) {
+            sectionsList = sections || [];
+            populateSectionDropdowns(preferredFormValue);
+          })
+          .withFailureHandler(function(err) {
+            console.error('Failed to load sections list', err);
+          })
+          .getSectionsList();
+      }
+
+      function populateSectionDropdowns(preferredFormValue) {
+        const filterSelect = document.getElementById('sectionFilterSelect');
+        const filterCurrentValue = filterSelect.value || 'ALL';
+        filterSelect.innerHTML = '<option value="ALL">All Sections</option>' +
+          sectionsList.map(s => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join('');
+        filterSelect.value = sectionsList.includes(filterCurrentValue) ? filterCurrentValue : 'ALL';
+
+        const formSelect = document.getElementById('sectionName');
+        const desiredFormValue = preferredFormValue || formSelect.value;
+        formSelect.innerHTML = sectionsList.map(s => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join('');
+        if (sectionsList.includes(desiredFormValue)) formSelect.value = desiredFormValue;
+      }
+
+      // Loco Sheds are discovered dynamically from the "Gmail_Shed" sheet's Loco Shed
+      // column, so a shed registered via "+ New Loco Shed" shows up here right away.
+      function loadLocoShedsList(preferredValue) {
+        google.script.run
+          .withSuccessHandler(function(sheds) {
+            locoShedsList = sheds || [];
+            populateLocoShedDropdown(preferredValue);
+          })
+          .withFailureHandler(function(err) {
+            console.error('Failed to load loco sheds list', err);
+          })
+          .getLocoShedsList();
+      }
+
+      function populateLocoShedDropdown(preferredValue) {
+        const select = document.getElementById('locoShed');
+        const desired = preferredValue || select.value;
+        select.innerHTML = '<option value="">-- Select --</option>' +
+          locoShedsList.map(s => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join('');
+        if (locoShedsList.includes(desired)) select.value = desired;
+      }
+
+      function loadReportsList() {
+        document.getElementById('listStatus').innerText = 'Syncing cases...';
+
+        const splashStatus = document.getElementById('splashStatus');
+        if (splashStatus) splashStatus.innerText = 'Syncing jobcards...';
+
+        google.script.run
+          .withSuccessHandler(function(reports) {
+            allReports = reports || [];
+            document.getElementById('listStatus').innerText = 'Up to date';
+            updateStatsBar();
+            executeCombinedFilter();
+            hideSplashScreen();
+            if (!document.getElementById('dashboardView').classList.contains('hidden')) renderDashboard();
+
+            // Actionable Link support: auto-open the case referenced in the URL
+            if (INITIAL_JOB_NO) {
+              const match = allReports.find(r => r && r.jobNo && r.jobNo.toString().trim() === INITIAL_JOB_NO.trim());
+              if (match) populateForm(match);
+            }
+          })
+          .withFailureHandler(function(err) {
+            document.getElementById('listStatus').innerText = 'Failed to load case data.';
+            if (splashStatus) splashStatus.innerText = 'Error loading data. Please refresh.';
+            setTimeout(hideSplashScreen, 2500);
+          })
+          .getJobCards();
+      }
+
+      function hideSplashScreen() {
+        const splash = document.getElementById('splashScreen');
+        if (splash) {
+          splash.classList.add('opacity-0');
+          setTimeout(() => { splash.classList.add('hidden'); }, 400);
+        }
+      }
+
+      // A case counts as "Closed" once Attention Date/Time/EmpId are all filled -
+      // this is the sheet's own closing convention (no separate status field).
+      function isCaseClosed(rep) {
+        if (!rep) return false;
+        return !!(rep.commonAttentionDate && rep.commonAttentionTime && rep.commonEmpId &&
+                rep.commonAttentionDate.toString().trim() !== "" &&
+                rep.commonAttentionTime.toString().trim() !== "" &&
+                rep.commonEmpId.toString().trim() !== "");
+      }
+
+      function updateStatsBar() {
+        const total = allReports.length;
+        const closedCount = allReports.filter(isCaseClosed).length;
+        const openCount = total - closedCount;
+        document.getElementById('statTotal').innerText = total;
+        document.getElementById('statOpen').innerText = openCount;
+        document.getElementById('statClosed').innerText = closedCount;
+      }
+
+      function setStatusFilter(status) {
+        currentStatusFilter = status;
+        displayLimit = PAGE_SIZE;
+        document.getElementById('btnFilterAll').className = pillClass(status === 'all', 'amber');
+        document.getElementById('btnFilterOpen').className = pillClass(status === 'open', 'gray');
+        document.getElementById('btnFilterClosed').className = pillClass(status === 'closed', 'green');
+        executeCombinedFilter();
+      }
+
+      function pillClass(active, color) {
+        const base = 'px-3.5 py-1.5 text-xs font-semibold rounded-full border transition';
+        const map = {
+          amber: active ? 'bg-amber-600 text-white border-amber-600' : 'bg-white text-slate-500 border-slate-200 hover:border-amber-300',
+          green: active ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-white text-slate-500 border-slate-200 hover:border-emerald-300',
+          gray:  active ? 'bg-slate-800 text-white border-slate-800' : 'bg-white text-slate-500 border-slate-200 hover:border-slate-400'
+        };
+        return `${base} ${map[color]}`;
+      }
+
+      function setSectionFilter(value) {
+        currentSectionFilter = value;
+        displayLimit = PAGE_SIZE;
+        executeCombinedFilter();
+      }
+
+      function executeCombinedFilter() {
+        const textQuery = document.getElementById('textFilter').value.toLowerCase().trim();
+        const dateQuery = document.getElementById('dateFilter').value;
+
+        const filtered = allReports.filter(rep => {
+          if (!rep) return false;
+          const closed = isCaseClosed(rep);
+          if (currentStatusFilter === 'closed' && !closed) return false;
+          if (currentStatusFilter === 'open' && closed) return false;
+          if (currentSectionFilter !== 'ALL' && (rep.sectionName || '') !== currentSectionFilter) return false;
+
+          const jobNoStr = rep.jobNo ? rep.jobNo.toString().toLowerCase() : '';
+          const sectionStr = rep.sectionName ? rep.sectionName.toString().toLowerCase() : '';
+          const failureStr = rep['Failure In'] ? rep['Failure In'].toString().toLowerCase() : '';
+          const locoNo = (rep.locoNo || '').toLowerCase();
+          const shedStr = rep.locoShed ? rep.locoShed.toString().toLowerCase() : '';
+          const stationStr = rep.Station ? rep.Station.toString().toLowerCase() : '';
+          const causeStr = rep.cause ? rep.cause.toString().toLowerCase() : '';
+
+          const matchesText = jobNoStr.includes(textQuery) || sectionStr.includes(textQuery) ||
+                              failureStr.includes(textQuery) || locoNo.includes(textQuery) ||
+                              shedStr.includes(textQuery) || stationStr.includes(textQuery) ||
+                              causeStr.includes(textQuery);
+
+          let matchesDate = true;
+          if (dateQuery) matchesDate = (rep.date === dateQuery);
+
+          return matchesText && matchesDate;
+        });
+
+        currentFilteredList = filtered;
+        renderList(filtered);
+      }
+
+      function clearDateFilter() {
+        document.getElementById('dateFilter').value = '';
+        executeCombinedFilter();
+      }
+
+      function loadMoreResults() {
+        displayLimit += PAGE_SIZE;
+        renderList(currentFilteredList);
+      }
+
+      function renderList(reports) {
+        const container = document.getElementById('reportsContainer');
+        container.innerHTML = '';
+
+        const totalCount = reports ? reports.length : 0;
+        document.getElementById('listStatus').innerText = totalCount ? `${totalCount} case(s) matched` : '';
+
+        if (!reports || reports.length === 0) {
+          container.innerHTML = `
+            <div class="col-span-full flex flex-col items-center justify-center text-center py-20">
+              <div class="text-4xl mb-3">🛤️</div>
+              <p class="text-slate-500 text-sm font-medium">No cases match these filters.</p>
+              <p class="text-slate-400 text-xs mt-1">Try clearing search or filters, or report a new case.</p>
+            </div>`;
+          return;
+        }
+
+        const ordered = reports.slice().reverse(); // newest first
+        const visible = ordered.slice(0, displayLimit);
+
+        for (let i = 0; i < visible.length; i++) {
+          const rep = visible[i];
+          if (!rep) continue;
+          const closed = isCaseClosed(rep);
+
+          const card = document.createElement('div');
+          card.className = `group p-3 relative border rounded-xl cursor-pointer transition-all hover:shadow-lg hover:-translate-y-0.5 hover:border-amber-300 bg-white border-slate-200`;
+
+          card.onclick = function(e) {
+            if (!e.target.closest('.download-btn-trigger')) populateForm(rep);
+          };
+
+          let downloadIconHtml = '';
+          if (closed) {
+            downloadIconHtml = `
+              <button type="button" title="Download Document PDF" onclick="triggerPdfDownload('${rep.jobNo}', event)" class="download-btn-trigger p-1 bg-slate-50 border border-slate-200 hover:bg-white hover:border-emerald-300 text-emerald-600 rounded-lg transition flex items-center justify-center min-w-[26px] min-h-[26px]">
+                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor" class="w-3 h-3">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5M16.5 12 12 16.5m0 0L7.5 12m4.5 4.5V3" />
+                </svg>
+              </button>
+            `;
+          }
+
+          const displayDate = rep.date ? rep.date.split('-').reverse().join('/') : '';
+          const dotClass = closed ? 'signal-closed' : 'signal-open';
+          const statusLabel = closed ? 'Closed' : 'Open';
+          const statusColor = closed ? 'text-emerald-700' : 'text-amber-700';
+
+          // Highlight badge: Station for STCAS/Common, Loco+Shed for LTCAS (Station doesn't apply there).
+          const failureInVal = rep['Failure In'] || '';
+          const isSTCAS = failureInVal === 'STCAS';
+          const isLTCAS = failureInVal === 'LTCAS';
+
+          let highlightBadgeHtml = '';
+          if (!isLTCAS && rep.Station) {
+            highlightBadgeHtml = `<div class="inline-block text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2 py-0.5 mt-1.5">${rep.Station}</div>`;
+          } else if (isLTCAS && (rep.locoNo || rep.locoShed)) {
+            highlightBadgeHtml = `<div class="inline-block text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2 py-0.5 mt-1.5">Loco ${rep.locoNo || '-'} · Shed ${rep.locoShed || '-'}</div>`;
+          }
+
+          // Loco/Shed footer line: redundant for LTCAS (already highlighted above) and
+          // not applicable for STCAS (those fields are blank) - only show for Common.
+          const footerLocoShedHtml = (!isSTCAS && !isLTCAS)
+            ? `<span class="truncate mr-2">Loco ${rep.locoNo || ''} · Shed ${rep.locoShed || 'N/A'}</span>`
+            : `<span></span>`;
+
+          card.innerHTML = `
+            <div class="flex justify-between items-start gap-2">
+              <div class="flex items-center gap-2 min-w-0">
+                <span class="signal-dot ${dotClass} mt-0.5"></span>
+                <span class="font-mono text-xs font-semibold text-slate-900">JC #${rep.jobNo || ''}</span>
+                <span class="text-[10px] font-bold uppercase tracking-wide ${statusColor}">${statusLabel}</span>
+              </div>
+              <div class="shrink-0">${downloadIconHtml}</div>
+            </div>
+            ${highlightBadgeHtml}
+            <div class="text-xs font-semibold text-slate-700 mt-2 truncate">
+              ${rep['Failure In'] || '-'}
+            </div>
+            ${rep.cause ? `<div class="text-[11px] text-slate-500 mt-1 truncate">Cause: <span class="font-semibold text-slate-600">${rep.cause}</span></div>` : ''}
+            <div class="text-[10px] text-slate-400 mt-1.5 flex justify-between items-center border-t border-slate-100 pt-1.5">
+              ${footerLocoShedHtml}
+              <span class="shrink-0 font-mono font-medium text-slate-500">${displayDate}</span>
+            </div>
+            <div class="absolute top-2.5 right-2.5 text-xs font-bold px-2 py-1 bg-slate-800 rounded-md text-white ${closed ? 'mr-10' : ''}">${rep.sectionName || ''}</div>
+          `;
+          container.appendChild(card);
+        }
+
+        if (ordered.length > visible.length) {
+          const loadMoreBtn = document.createElement('button');
+          loadMoreBtn.type = 'button';
+          loadMoreBtn.className = 'col-span-full mt-1 mb-3 py-2.5 text-xs font-bold text-amber-700 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-xl transition';
+          loadMoreBtn.innerText = `Load More (${ordered.length - visible.length} remaining)`;
+          loadMoreBtn.onclick = loadMoreResults;
+          container.appendChild(loadMoreBtn);
+        }
+      }
+
+      function showCasesView() {
+        document.getElementById('caseBoardView').classList.remove('hidden');
+        document.getElementById('dashboardView').classList.add('hidden');
+        document.getElementById('workClearanceView').classList.add('hidden');
+        setActiveTab('tabCases');
+      }
+
+      function showDashboardView() {
+        document.getElementById('caseBoardView').classList.add('hidden');
+        document.getElementById('workClearanceView').classList.add('hidden');
+        document.getElementById('dashboardView').classList.remove('hidden');
+        setActiveTab('tabDashboard');
+        renderDashboard();
+      }
+
+      function showWorkClearanceView() {
+        document.getElementById('caseBoardView').classList.add('hidden');
+        document.getElementById('dashboardView').classList.add('hidden');
+        document.getElementById('workClearanceView').classList.remove('hidden');
+        setActiveTab('tabWorkClearance');
+        loadWorkClearances();
+      }
+
+      function setActiveTab(activeId) {
+        ['tabCases', 'tabDashboard', 'tabWorkClearance'].forEach(function(id) {
+          const el = document.getElementById(id);
+          // Preserve the count badge inside the Work Clearance tab while swapping styles.
+          el.className = (id === activeId)
+            ? 'px-4 py-2 text-xs font-bold rounded-lg border transition bg-slate-900 text-white border-slate-900'
+            : 'px-4 py-2 text-xs font-bold rounded-lg border transition bg-white text-slate-500 border-slate-200 hover:border-slate-400';
+        });
+      }
+
+      // Parses the "dd/MM/yyyy HH:mm:ss" strings written by the Apps Script backend.
+      function parseTimestampStr(str) {
+        if (!str) return null;
+        const parts = str.trim().split(' ');
+        if (parts.length < 2) return null;
+        const d = parts[0].split('/'), t = parts[1].split(':');
+        if (d.length < 3) return null;
+        const dt = new Date(parseInt(d[2], 10), parseInt(d[1], 10) - 1, parseInt(d[0], 10),
+                             parseInt(t[0] || '0', 10), parseInt(t[1] || '0', 10), parseInt(t[2] || '0', 10));
+        return isNaN(dt.getTime()) ? null : dt;
+      }
+
+      function formatMinutes(mins) {
+        if (mins < 60) return mins + 'm';
+        return Math.floor(mins / 60) + 'h ' + (mins % 60) + 'm';
+      }
+
+      function statCard(label, value, colorClass) {
+        return `<div class="bg-white border border-slate-200 rounded-2xl p-4">
+          <div class="text-[11px] text-slate-400 font-semibold uppercase tracking-wide mb-1">${label}</div>
+          <div class="text-2xl font-display font-bold ${colorClass}">${value}</div>
+        </div>`;
+      }
+
+      function renderDashboard() {
+        const container = document.getElementById('dashboardContent');
+        if (!allReports || allReports.length === 0) {
+          container.innerHTML = '<p class="text-sm text-slate-400 text-center py-16">No case data yet.</p>';
+          return;
+        }
+
+        const total = allReports.length;
+        const closedList = allReports.filter(isCaseClosed);
+        const openList = allReports.filter(r => !isCaseClosed(r));
+        const escalatedCount = allReports.filter(r => (r.escalatedFlag || '').toString().trim().toUpperCase() === 'Y').length;
+
+        // Sections come from the live sectionsList (loaded via getSectionsList()) so a
+        // newly registered section shows up here too, not just a hardcoded set.
+        const sectionRows = sectionsList.map(sec => {
+          const secReports = allReports.filter(r => (r.sectionName || '') === sec);
+          const secClosed = secReports.filter(isCaseClosed).length;
+          return { sec, total: secReports.length, open: secReports.length - secClosed, closed: secClosed };
+        }).filter(s => s.total > 0);
+
+        const causeCounts = {};
+        allReports.forEach(r => {
+          if (r.cause) causeCounts[r.cause] = (causeCounts[r.cause] || 0) + 1;
+        });
+        const causeRows = Object.keys(causeCounts)
+          .map(c => ({ cause: c, count: causeCounts[c] }))
+          .sort((a, b) => b.count - a.count)
+          .slice(0, 8);
+        const maxCauseCount = causeRows.length ? causeRows[0].count : 0;
+
+        const now = new Date();
+        const oldestOpen = openList.map(r => {
+          const reported = parseTimestampStr(r.reportedTimestamp);
+          return { r, ageMinutes: reported ? Math.round((now - reported) / 60000) : null };
+        }).filter(x => x.ageMinutes !== null)
+          .sort((a, b) => b.ageMinutes - a.ageMinutes)
+          .slice(0, 5);
+
+        container.innerHTML = `
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-6">
+            ${statCard('Total Cases', total, 'text-slate-900')}
+            ${statCard('Open', openList.length, 'text-amber-600')}
+            ${statCard('Closed', closedList.length, 'text-emerald-600')}
+            ${statCard('Escalated', escalatedCount, 'text-red-600')}
+          </div>
+          <div class="bg-white border border-slate-200 rounded-2xl p-5 mb-6">
+            <h3 class="text-xs font-bold text-slate-500 uppercase tracking-widest mb-4">Section Breakdown</h3>
+            <table class="w-full text-sm">
+              <thead>
+                <tr class="text-left text-[11px] text-slate-400 uppercase border-b border-slate-100">
+                  <th class="pb-2">Section</th><th class="pb-2 text-right">Total</th><th class="pb-2 text-right">Open</th><th class="pb-2 text-right">Closed</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${sectionRows.map(s => `
+                  <tr class="border-b border-slate-50">
+                    <td class="py-2 font-semibold text-slate-700">${escapeHtml(s.sec)}</td>
+                    <td class="py-2 text-right font-mono">${s.total}</td>
+                    <td class="py-2 text-right font-mono text-amber-600">${s.open}</td>
+                    <td class="py-2 text-right font-mono text-emerald-600">${s.closed}</td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+          <div class="bg-white border border-slate-200 rounded-2xl p-5 mb-6">
+            <h3 class="text-xs font-bold text-slate-500 uppercase tracking-widest mb-4">Top Causes</h3>
+            ${causeRows.length === 0 ? '<p class="text-sm text-slate-400">No cause data yet.</p>' : causeRows.map(c => `
+              <div class="mb-2.5 last:mb-0">
+                <div class="flex justify-between text-xs mb-1">
+                  <span class="font-semibold text-slate-700">${escapeHtml(c.cause)}</span>
+                  <span class="font-mono text-slate-500">${c.count}</span>
+                </div>
+                <div class="h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                  <div class="h-full bg-amber-500 rounded-full" style="width:${maxCauseCount ? Math.round((c.count / maxCauseCount) * 100) : 0}%"></div>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+          <div class="bg-white border border-slate-200 rounded-2xl p-5">
+            <h3 class="text-xs font-bold text-slate-500 uppercase tracking-widest mb-4">Oldest Open Cases</h3>
+            <div id="oldestOpenList" class="space-y-2"></div>
+          </div>
+        `;
+
+        const listEl = document.getElementById('oldestOpenList');
+        if (oldestOpen.length === 0) {
+          listEl.innerHTML = '<p class="text-sm text-slate-400">No open cases pending.</p>';
+        } else {
+          oldestOpen.forEach(x => {
+            const row = document.createElement('div');
+            row.className = 'flex justify-between items-center p-3 bg-amber-50/60 border border-amber-100 rounded-xl text-sm cursor-pointer hover:bg-amber-50';
+            row.innerHTML = `
+              <span class="font-mono font-semibold text-slate-700">JC #${x.r.jobNo}</span>
+              <span class="text-slate-500 truncate mx-2">${x.r.sectionName || ''} · ${x.r.Station || ''}</span>
+              <span class="font-mono font-bold text-amber-700">${formatMinutes(x.ageMinutes)}</span>
+            `;
+            row.onclick = function() { showCasesView(); populateForm(x.r); };
+            listEl.appendChild(row);
+          });
+        }
+      }
+
+      function triggerPdfDownload(jobNo, event) {
+        event.stopPropagation();
+        const btn = event.currentTarget;
+        const originalHtml = btn.innerHTML;
+
+        const proceedWithDownload = () => {
+          btn.disabled = true;
+          btn.innerHTML = `<svg class="animate-spin h-3.5 w-3.5 text-emerald-600" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>`;
+
+          google.script.run
+            .withSuccessHandler(function(base64String) {
+              btn.disabled = false;
+              btn.innerHTML = originalHtml;
+              const linkSource = `data:application/pdf;base64,${base64String}`;
+              const downloadLink = document.createElement("a");
+              downloadLink.href = linkSource;
+              downloadLink.download = `JobCard_Record_${jobNo}.pdf`;
+              document.body.appendChild(downloadLink);
+              downloadLink.click();
+              document.body.removeChild(downloadLink);
+            })
+            .withFailureHandler(function(err) {
+              btn.disabled = false;
+              btn.innerHTML = originalHtml;
+              alert("Error exporting PDF record: " + err.message);
+            })
+            .generateJobCardPDF(jobNo);
+        };
+
+        showPasswordModal(proceedWithDownload);
+      }
+
+      function evaluateFailureVisibility(value) {
+        const locoSection = document.getElementById('locoAttentionContainer');
+        const stationSection = document.getElementById('stationAttentionContainer');
+
+        if (value === "LTCAS") {
+          locoSection.classList.remove('hidden');
+          stationSection.classList.add('hidden');
+        } else if (value === "STCAS") {
+          locoSection.classList.add('hidden');
+          stationSection.classList.remove('hidden');
+        } else {
+          // Common (or blank/unset) - show everything
+          locoSection.classList.remove('hidden');
+          stationSection.classList.remove('hidden');
+        }
+
+        // Initial Failure Report fields: LTCAS hides Station, STCAS hides Loco No/Type/Shed,
+        // Common (or blank) shows all of them.
+        const stationField = document.getElementById('stationFieldContainer');
+        const locoFields = [
+          { container: 'locoNoFieldContainer', input: 'locoNo' },
+          { container: 'locoTypeFieldContainer', input: 'locoType' },
+          { container: 'locoShedFieldContainer', input: 'locoShed' }
+        ];
+
+        if (value === "LTCAS") {
+          stationField.classList.add('hidden');
+          document.getElementById('Station').value = '';
+          locoFields.forEach(f => document.getElementById(f.container).classList.remove('hidden'));
+        } else if (value === "STCAS") {
+          stationField.classList.remove('hidden');
+          locoFields.forEach(f => {
+            document.getElementById(f.container).classList.add('hidden');
+            document.getElementById(f.input).value = '';
+          });
+        } else {
+          stationField.classList.remove('hidden');
+          locoFields.forEach(f => document.getElementById(f.container).classList.remove('hidden'));
+        }
+
+        // Cause: same rule as Station - available for STCAS/Common, hidden for LTCAS.
+        const causeField = document.getElementById('causeFieldContainer');
+        if (value === "LTCAS") {
+          causeField.classList.add('hidden');
+          document.getElementById('causeDropdown').value = '';
+          document.getElementById('causeManual').value = '';
+          document.getElementById('causeCustomContainer').classList.add('hidden');
+        } else {
+          causeField.classList.remove('hidden');
+        }
+      }
+
+      // Cause: plain dropdown. Selecting "Others" reveals a manual entry field.
+      function evaluateCauseVisibility(value) {
+        const customContainer = document.getElementById('causeCustomContainer');
+        const customInput = document.getElementById('causeManual');
+        if (value === "Others") {
+          customContainer.classList.remove('hidden');
+        } else {
+          customContainer.classList.add('hidden');
+          customInput.value = '';
+        }
+      }
+
+      function evaluateBrakeTestVisibility(value) {
+        const customInputContainer = document.getElementById('brakeCustomInputContainer');
+        const customInput = document.getElementById('shedColN');
+        if (value === "OTHERS") {
+          customInputContainer.classList.remove('hidden');
+        } else {
+          customInputContainer.classList.add('hidden');
+          if (value === "SUCCESS" || value === "FAIL" || value === "") customInput.value = value;
+        }
+      }
+
+      // Destination: plain dropdown. Selecting "Other (Manual Entry)" reveals a single text field.
+      function evaluateDestinationVisibility(value) {
+        const customContainer = document.getElementById('destinationCustomContainer');
+        const customInput = document.getElementById('commonDestinationManual');
+        if (value === "OTHERS") {
+          customContainer.classList.remove('hidden');
+        } else {
+          customContainer.classList.add('hidden');
+          customInput.value = '';
+        }
+      }
+
+      // ---------------------------------------------------------------
+      // Editor Drawer (replaces the old fixed side-by-side layout).
+      // Opens as a right-hand slide-over on desktop, full-screen on mobile.
+      // ---------------------------------------------------------------
+      function openEditorDrawer() {
+        const drawer = document.getElementById('editorDrawer');
+        const panel = document.getElementById('drawerPanel');
+        const backdrop = document.getElementById('drawerBackdrop');
+        drawer.classList.remove('hidden');
+        backdrop.style.opacity = '0';
+        panel.style.transform = 'translateX(100%)';
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            backdrop.style.opacity = '1';
+            panel.style.transform = 'translateX(0)';
+          });
+        });
+        document.body.style.overflow = 'hidden';
+      }
+
+      function closeEditorDrawer() {
+        const drawer = document.getElementById('editorDrawer');
+        const panel = document.getElementById('drawerPanel');
+        const backdrop = document.getElementById('drawerBackdrop');
+        if (drawer.classList.contains('hidden')) return;
+        backdrop.style.opacity = '0';
+        panel.style.transform = 'translateX(100%)';
+        document.body.style.overflow = '';
+        setTimeout(() => { drawer.classList.add('hidden'); }, 320);
+      }
+
+      function initiateNewCase() {
+        document.getElementById('statusMessage').className = 'hidden';
+        document.getElementById('jobCardForm').reset();
+        document.getElementById('auditTrailContainer').classList.add('hidden');
+
+        let nextJobNo = 1;
+        if (allReports.length > 0) {
+          const numericIds = allReports.map(r => r && parseInt(r.jobNo)).filter(id => !isNaN(id));
+          if (numericIds.length > 0) nextJobNo = Math.max(...numericIds) + 1;
+        }
+
+        document.getElementById('formTitle').innerText = 'New Case #' + nextJobNo;
+        document.getElementById('jobCardNo').value = nextJobNo;
+        document.getElementById('submitBtn').innerText = 'Save Case';
+
+        const today = new Date();
+        const yyyy = today.getFullYear();
+        const mm = String(today.getMonth() + 1).padStart(2, '0');
+        const dd = String(today.getDate()).padStart(2, '0');
+        document.getElementById('date').value = `${yyyy}-${mm}-${dd}`;
+
+        document.getElementById('commonDestinationDropdown').value = '';
+        evaluateDestinationVisibility('');
+        document.getElementById('causeDropdown').value = '';
+        evaluateCauseVisibility('');
+        evaluateFailureVisibility("");
+        evaluateBrakeTestVisibility("");
+        openEditorDrawer();
+        document.getElementById('drawerPanel').scrollTo({ top: 0 });
+      }
+
+      function populateForm(report) {
+        const closed = isCaseClosed(report);
+        const proceedWithForm = () => {
+          document.getElementById('statusMessage').className = 'hidden';
+
+          document.getElementById('formTitle').innerText = 'Case #' + report.jobNo;
+          document.getElementById('jobCardNo').value = report.jobNo || '';
+
+          document.getElementById('date').value = report.date || '';
+          document.getElementById('timeOfIssue').value = report.timeOfIssue || '';
+          document.getElementById('sectionName').value = report.sectionName || '';
+          document.getElementById('Station').value = report.Station || '';
+          document.getElementById('locoNo').value = report.locoNo || '';
+          document.getElementById('locoType').value = report.locoType || '';
+          document.getElementById('locoShed').value = report.locoShed || '';
+          document.getElementById('reportedBy').value = report.reportedBy || '';
+          document.getElementById('descFailure').value = report.descFailure || '';
+
+          document.getElementById('failureIn').value = report['Failure In'] || '';
+
+          // Cause dropdown
+          const origCause = report.cause ? report.cause.trim() : "";
+          const knownCauses = ["Relay_Failure", "Tag_Miss", "Radio_Failure", "STCAS_Failure", "Battery_Failure",
+                                "Hut__Failure", "S2S_Fail", "EVL/NMS Issue", "EI-LNK_Failure"];
+          if (knownCauses.includes(origCause) || origCause === "") {
+            document.getElementById('causeDropdown').value = origCause;
+            evaluateCauseVisibility(origCause);
+          } else {
+            document.getElementById('causeDropdown').value = "Others";
+            evaluateCauseVisibility("Others");
+            document.getElementById('causeManual').value = origCause;
+          }
+
+          document.getElementById('shedColL').value = report.shedColL || '';
+          document.getElementById('shedColM').value = report.shedColM || '';
+
+          const origBrakeVal = report.shedColN ? report.shedColN.trim() : "";
+          if (origBrakeVal === "SUCCESS" || origBrakeVal === "FAIL" || origBrakeVal === "") {
+            document.getElementById('shedColNDropdown').value = origBrakeVal;
+            evaluateBrakeTestVisibility(origBrakeVal);
+          } else {
+            document.getElementById('shedColNDropdown').value = "OTHERS";
+            evaluateBrakeTestVisibility("OTHERS");
+            document.getElementById('shedColN').value = origBrakeVal;
+          }
+
+          document.getElementById('stationTesting').value = report.stationTesting || "";
+          document.getElementById('stationObservations').value = report.stationObservations || "";
+          document.getElementById('stationWorkAttention').value = report.stationWorkAttention || "";
+
+          document.getElementById('commonAttentionDate').value = report.commonAttentionDate || "";
+          document.getElementById('commonAttentionTime').value = report.commonAttentionTime || "";
+          document.getElementById('commonEmpId').value = report.commonEmpId || "";
+          document.getElementById('commonName').value = report.commonName || "";
+
+          document.getElementById('commonRemarks').value = report.commonRemarks || "";
+
+          // Designation dropdown (Reads from Column V)
+          const origDesignation = report.commonDesignation ? report.commonDesignation.trim() : "";
+          const knownDesignations = ["Service Engineer", "Service Fitter", "Service Technician"];
+          
+          if (knownDesignations.includes(origDesignation) || origDesignation === "") {
+            document.getElementById('commonDestinationDropdown').value = origDesignation;
+            evaluateDestinationVisibility(origDesignation);
+          } else {
+            document.getElementById('commonDestinationDropdown').value = "OTHERS";
+            evaluateDestinationVisibility("OTHERS");
+            document.getElementById('commonDestinationManual').value = origDesignation;
+          }
+
+          // Audit Trail (read-only informational display)
+          const auditContainer = document.getElementById('auditTrailContainer');
+          if (report.reportedTimestamp || report.lastUpdatedTimestamp) {
+            document.getElementById('auditReportedOn').innerText = report.reportedTimestamp || '-';
+            document.getElementById('auditLastUpdated').innerText = report.lastUpdatedTimestamp || '-';
+            document.getElementById('auditLastUpdatedBy').innerText = report.lastUpdatedBy || '-';
+            auditContainer.classList.remove('hidden');
+          } else {
+            auditContainer.classList.add('hidden');
+          }
+
+          document.getElementById('submitBtn').innerText = 'Save Changes';
+
+          evaluateFailureVisibility(report['Failure In'] || '');
+          openEditorDrawer();
+          document.getElementById('drawerPanel').scrollTo({ top: 0 });
+        };
+
+        if (closed) {
+          showPasswordModal(proceedWithForm);
+        } else {
+          proceedWithForm();
+        }
+      }
+
+      function handleFormSubmit(formElement) {
+        const statusDiv = document.getElementById('statusMessage');
+
+        function showValidationError(msg) {
+          statusDiv.innerText = msg;
+          statusDiv.className = "mb-4 p-3 bg-amber-100 border border-amber-300 text-amber-800 rounded-lg text-sm font-bold text-center transition-all";
+          statusDiv.classList.remove('hidden');
+          statusDiv.scrollIntoView({ behavior: 'smooth' });
+          setTimeout(() => { statusDiv.classList.add('hidden'); }, 6000);
+        }
+
+        // Manual, JS-only validation (form uses novalidate so hidden/hardened fields never
+        // silently block submission via native browser constraint validation).
+        // Only the Initial Failure Report basics are mandatory - a case can always be
+        // saved with just this section filled in; everything below is optional until
+        // Loco/Station Attention work actually begins.
+        // Station is skipped for LTCAS, Loco No/Type/Shed are skipped for STCAS -
+        // matches which fields evaluateFailureVisibility() hides for each tag.
+        const failureInVal = document.getElementById('failureIn').value;
+        const requiredBasics = ['date', 'timeOfIssue', 'sectionName', 'reportedBy'];
+        if (failureInVal !== 'LTCAS') requiredBasics.push('Station');
+        if (failureInVal !== 'STCAS') requiredBasics.push('locoNo', 'locoType', 'locoShed');
+        for (const id of requiredBasics) {
+          const el = document.getElementById(id);
+          if (el && el.value.trim() === '') {
+            showValidationError("Please fill in all Initial Failure Report fields before saving.");
+            return;
+          }
+        }
+
+        const stationTestingVal = document.getElementById('stationTesting').value.trim();
+        const shedColLVal = document.getElementById('shedColL').value.trim();
+        const shedColMVal = document.getElementById('shedColM').value.trim();
+        const shedColNDropdownVal = document.getElementById('shedColNDropdown').value;
+
+        const locoFilled = stationTestingVal !== '' || shedColLVal !== '' || shedColMVal !== '' || shedColNDropdownVal !== '';
+        const stationFilled = document.getElementById('stationObservations').value.trim() !== '' || document.getElementById('stationWorkAttention').value.trim() !== '';
+
+        if (locoFilled || stationFilled) {
+          const cDate = document.getElementById('commonAttentionDate').value.trim();
+          const cTime = document.getElementById('commonAttentionTime').value.trim();
+          const cEmpId = document.getElementById('commonEmpId').value.trim();
+          const cName = document.getElementById('commonName').value.trim();
+          const cDesigDropdown = document.getElementById('commonDestinationDropdown').value.trim();
+
+          if (!cDate || !cTime || !cEmpId || !cName || !cDesigDropdown) {
+            showValidationError("Common Attention Details (Date, Time, Emp ID, Name, Designation) are required because Loco or Station Attention has been filled in.");
+            return;
+          }
+        }
+
+        const destDropdownVal = document.getElementById('commonDestinationDropdown').value;
+        if (destDropdownVal === 'OTHERS' && document.getElementById('commonDestinationManual').value.trim() === '') {
+          showValidationError("Please specify the manual Destination entry.");
+          return;
+        }
+
+        const causeDropdownVal = document.getElementById('causeDropdown').value;
+        if (causeDropdownVal === 'Others' && document.getElementById('causeManual').value.trim() === '') {
+          showValidationError("Please specify the manual Cause entry.");
+          return;
+        }
+
+        const submitBtn = document.getElementById('submitBtn');
+        const originalText = submitBtn.innerText;
+
+        submitBtn.innerText = 'Saving...';
+        submitBtn.disabled = true;
+        statusDiv.className = 'hidden';
+
+        google.script.run
+          .withSuccessHandler(function(response) {
+            statusDiv.innerText = (response && response.message) || "Record saved successfully!";
+            statusDiv.className = "mb-4 p-3 bg-green-100 border border-green-300 text-green-800 rounded-lg text-sm font-bold text-center transition-all";
+            statusDiv.classList.remove('hidden');
+            submitBtn.innerText = originalText;
+            submitBtn.disabled = false;
+            loadReportsList();
+            setTimeout(() => { statusDiv.className = 'hidden'; }, 5500);
+          })
+          .withFailureHandler(function(error) {
+            statusDiv.innerText = "Error: " + (error && error.message ? error.message : error);
+            statusDiv.className = "mb-4 p-3 bg-red-100 border border-red-300 text-red-800 rounded-lg text-sm font-bold text-center transition-all";
+            statusDiv.classList.remove('hidden');
+            statusDiv.scrollIntoView({ behavior: 'smooth' });
+            submitBtn.innerText = originalText;
+            submitBtn.disabled = false;
+          })
+          .saveJobCard(formElement);
+      }
+
+      let pendingAction = null;
+
+      function showPasswordModal(actionCallback) {
+        pendingAction = actionCallback;
+        document.getElementById('passwordModal').classList.remove('hidden');
+        document.getElementById('passwordInput').focus();
+      }
+
+      function closePasswordModal() {
+        document.getElementById('passwordModal').classList.add('hidden');
+        document.getElementById('passwordInput').value = '';
+      }
+
+      function checkPassword() {
+        const pwd = document.getElementById('passwordInput').value;
+        const submitBtn = document.querySelector('#passwordModal button[onclick="checkPassword()"]');
+        submitBtn.disabled = true;
+
+        // Verified server-side (Code.js) so the real password never ships to the browser.
+        google.script.run
+          .withSuccessHandler(function(isValid) {
+            submitBtn.disabled = false;
+            if (isValid) {
+              closePasswordModal();
+              if (typeof pendingAction === 'function') {
+                pendingAction();
+                pendingAction = null;
+              }
+            } else {
+              alert("Incorrect Password!");
+              document.getElementById('passwordInput').value = '';
+            }
+          })
+          .withFailureHandler(function(err) {
+            submitBtn.disabled = false;
+            alert("Error verifying password: " + (err && err.message ? err.message : err));
+          })
+          .verifyOverridePassword(pwd);
+      }
+
+      function showChangePasswordModal() {
+        document.getElementById('changePasswordError').classList.add('hidden');
+        document.getElementById('cpCurrentPassword').value = '';
+        document.getElementById('cpNewPassword').value = '';
+        document.getElementById('cpConfirmPassword').value = '';
+        document.getElementById('changePasswordModal').classList.remove('hidden');
+        document.getElementById('cpCurrentPassword').focus();
+      }
+
+      function closeChangePasswordModal() {
+        document.getElementById('changePasswordModal').classList.add('hidden');
+      }
+
+      function submitChangePassword() {
+        const current = document.getElementById('cpCurrentPassword').value;
+        const next = document.getElementById('cpNewPassword').value;
+        const confirmVal = document.getElementById('cpConfirmPassword').value;
+        const errorDiv = document.getElementById('changePasswordError');
+        errorDiv.classList.add('hidden');
+
+        if (!current || !next) {
+          errorDiv.innerText = 'Please fill in both the current and new password.';
+          errorDiv.classList.remove('hidden');
+          return;
+        }
+        if (next !== confirmVal) {
+          errorDiv.innerText = 'New password and confirmation do not match.';
+          errorDiv.classList.remove('hidden');
+          return;
+        }
+
+        const btn = document.getElementById('cpSubmitBtn');
+        btn.disabled = true;
+        btn.innerText = 'Updating...';
+
+        // changeOverridePassword() rejects server-side unless the caller is the
+        // designated OWNER_EMAIL - this button being visible isn't the real gate.
+        google.script.run
+          .withSuccessHandler(function(response) {
+            btn.disabled = false;
+            btn.innerText = 'Update';
+            closeChangePasswordModal();
+            alert((response && response.message) || 'Password updated.');
+          })
+          .withFailureHandler(function(err) {
+            btn.disabled = false;
+            btn.innerText = 'Update';
+            errorDiv.innerText = (err && err.message) ? err.message : String(err);
+            errorDiv.classList.remove('hidden');
+          })
+          .changeOverridePassword(current, next);
+      }
+
+      function showRegisterSectionModal() {
+        document.getElementById('registerSectionError').classList.add('hidden');
+        document.getElementById('newSectionName').value = '';
+        document.getElementById('registerSectionModal').classList.remove('hidden');
+        document.getElementById('newSectionName').focus();
+      }
+
+      function closeRegisterSectionModal() {
+        document.getElementById('registerSectionModal').classList.add('hidden');
+      }
+
+      function submitRegisterSection() {
+        const name = document.getElementById('newSectionName').value.trim();
+        const errorDiv = document.getElementById('registerSectionError');
+        errorDiv.classList.add('hidden');
+
+        if (!name) {
+          errorDiv.innerText = 'Please enter a section name.';
+          errorDiv.classList.remove('hidden');
+          return;
+        }
+
+        const btn = document.getElementById('registerSectionBtn');
+        btn.disabled = true;
+        btn.innerText = 'Creating...';
+
+        google.script.run
+          .withSuccessHandler(function(response) {
+            btn.disabled = false;
+            btn.innerText = 'Register';
+            closeRegisterSectionModal();
+            // Refreshes both Section dropdowns and re-selects the new one in the case form.
+            loadSectionsList(response && response.sectionName);
+          })
+          .withFailureHandler(function(err) {
+            btn.disabled = false;
+            btn.innerText = 'Register';
+            errorDiv.innerText = (err && err.message) ? err.message : String(err);
+            errorDiv.classList.remove('hidden');
+          })
+          .registerNewSection(name);
+      }
+
+      function showRegisterLocoShedModal() {
+        document.getElementById('registerLocoShedError').classList.add('hidden');
+        document.getElementById('newLocoShedName').value = '';
+        document.getElementById('newLocoShedIncharge').value = '';
+        document.getElementById('newLocoShedMail1').value = '';
+        document.getElementById('newLocoShedMail2').value = '';
+        document.getElementById('newLocoShedMail3').value = '';
+        document.getElementById('registerLocoShedModal').classList.remove('hidden');
+        document.getElementById('newLocoShedName').focus();
+      }
+
+      function closeRegisterLocoShedModal() {
+        document.getElementById('registerLocoShedModal').classList.add('hidden');
+      }
+
+      function submitRegisterLocoShed() {
+        const name = document.getElementById('newLocoShedName').value.trim();
+        const incharge = document.getElementById('newLocoShedIncharge').value.trim();
+        const mail1 = document.getElementById('newLocoShedMail1').value.trim();
+        const mail2 = document.getElementById('newLocoShedMail2').value.trim();
+        const mail3 = document.getElementById('newLocoShedMail3').value.trim();
+        const errorDiv = document.getElementById('registerLocoShedError');
+        errorDiv.classList.add('hidden');
+
+        if (!name) {
+          errorDiv.innerText = 'Please enter a Loco Shed name.';
+          errorDiv.classList.remove('hidden');
+          return;
+        }
+        if (!incharge || !mail1) {
+          errorDiv.innerText = 'Incharge Name and Mail 1 are required so notifications actually reach someone.';
+          errorDiv.classList.remove('hidden');
+          return;
+        }
+
+        const btn = document.getElementById('registerLocoShedBtn');
+        btn.disabled = true;
+        btn.innerText = 'Adding...';
+
+        google.script.run
+          .withSuccessHandler(function(response) {
+            btn.disabled = false;
+            btn.innerText = 'Register';
+            closeRegisterLocoShedModal();
+            // Refreshes the Loco Shed dropdown and re-selects the new one in the case form.
+            loadLocoShedsList(response && response.shedName);
+          })
+          .withFailureHandler(function(err) {
+            btn.disabled = false;
+            btn.innerText = 'Register';
+            errorDiv.innerText = (err && err.message) ? err.message : String(err);
+            errorDiv.classList.remove('hidden');
+          })
+          .registerNewLocoShed(name, incharge, mail1, mail2, mail3);
+      }
+
+      // ---------------------------------------------------------------
+      // Work Clearance - engineers declare a work window so NMS can hold
+      // loco movement toward that location and prevent detention.
+      // ---------------------------------------------------------------
+      let workClearances = [];
+      let workTypesList = [];
+      let currentWorkFilter = 'active';   // active | all
+      let workRefreshTimer = null;
+      const WORK_REFRESH_MS = 30000;
+
+      function loadWorkTypesList(preferredChecked) {
+        google.script.run
+          .withSuccessHandler(function(types) {
+            workTypesList = types || [];
+            renderWorkTypeCheckboxes(preferredChecked);
+          })
+          .withFailureHandler(function(err) {
+            console.error('Failed to load work types', err);
+          })
+          .getWorkTypesList();
+      }
+
+      function renderWorkTypeCheckboxes(preferredChecked) {
+        const container = document.getElementById('workTypesCheckboxes');
+        const previouslyChecked = preferredChecked || getSelectedWorkTypes().filter(t => workTypesList.includes(t));
+
+        container.innerHTML = workTypesList.map((t, idx) => `
+          <label class="flex items-center gap-2 p-2 rounded-lg border border-slate-200 hover:bg-slate-50 cursor-pointer">
+            <input type="checkbox" class="work-type-cb w-4 h-4 accent-emerald-600" value="${escapeHtml(t)}" id="wt_${idx}"
+                   ${previouslyChecked.includes(t) ? 'checked' : ''}>
+            <span class="text-slate-700">${escapeHtml(t)}</span>
+          </label>
+        `).join('') + `
+          <label class="flex items-center gap-2 p-2 rounded-lg border border-slate-200 hover:bg-slate-50 cursor-pointer">
+            <input type="checkbox" id="workTypeOtherCb" class="w-4 h-4 accent-emerald-600" onchange="toggleWorkTypeOther(this.checked)">
+            <span class="text-slate-700">Other</span>
+          </label>`;
+      }
+
+      function toggleWorkTypeOther(checked) {
+        const container = document.getElementById('workTypeOtherContainer');
+        if (checked) {
+          container.classList.remove('hidden');
+        } else {
+          container.classList.add('hidden');
+          document.getElementById('workTypeOther').value = '';
+        }
+      }
+
+      function getSelectedWorkTypes() {
+        return Array.from(document.querySelectorAll('.work-type-cb:checked')).map(cb => cb.value);
+      }
+
+      function openWorkClearanceForm() {
+        document.getElementById('workStatusMessage').className = 'hidden';
+        document.getElementById('workClearanceForm').reset();
+        toggleWorkTypeOther(false);
+        loadWorkTypesList([]);
+
+        // Section dropdown mirrors the dynamically discovered section list.
+        const sel = document.getElementById('workSectionName');
+        sel.innerHTML = '<option value="">-- Select --</option>' +
+          sectionsList.map(s => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join('');
+
+        const now = new Date();
+        const yyyy = now.getFullYear();
+        const mm = String(now.getMonth() + 1).padStart(2, '0');
+        const dd = String(now.getDate()).padStart(2, '0');
+        document.getElementById('workDate').value = `${yyyy}-${mm}-${dd}`;
+        document.getElementById('workStartTime').value =
+          String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0');
+
+        const drawer = document.getElementById('workDrawer');
+        const panel = document.getElementById('workDrawerPanel');
+        const backdrop = document.getElementById('workDrawerBackdrop');
+        drawer.classList.remove('hidden');
+        backdrop.style.opacity = '0';
+        panel.style.transform = 'translateX(100%)';
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            backdrop.style.opacity = '1';
+            panel.style.transform = 'translateX(0)';
+          });
+        });
+        document.body.style.overflow = 'hidden';
+      }
+
+      function closeWorkClearanceForm() {
+        const drawer = document.getElementById('workDrawer');
+        const panel = document.getElementById('workDrawerPanel');
+        const backdrop = document.getElementById('workDrawerBackdrop');
+        if (drawer.classList.contains('hidden')) return;
+        backdrop.style.opacity = '0';
+        panel.style.transform = 'translateX(100%)';
+        document.body.style.overflow = '';
+        setTimeout(() => { drawer.classList.add('hidden'); }, 320);
+      }
+
+      function submitWorkClearance() {
+        const statusDiv = document.getElementById('workStatusMessage');
+
+        function showWorkError(msg) {
+          statusDiv.innerText = msg;
+          statusDiv.className = "mb-4 p-3 bg-amber-100 border border-amber-300 text-amber-800 rounded-lg text-sm font-bold text-center";
+          statusDiv.classList.remove('hidden');
+          statusDiv.scrollIntoView({ behavior: 'smooth' });
+        }
+
+        const station = document.getElementById('workStation').value.trim();
+        const engineerName = document.getElementById('workEngineerName').value.trim();
+        const contactNumber = document.getElementById('workContactNumber').value.trim();
+        const date = document.getElementById('workDate').value;
+        const startTime = document.getElementById('workStartTime').value;
+        const endTime = document.getElementById('workEndTime').value;
+
+        if (!station || !engineerName || !contactNumber) {
+          showWorkError('Work Location, Engineer Name and Contact Number are required.');
+          return;
+        }
+        if (!date || !startTime || !endTime) {
+          showWorkError('Date, Start Time and End Time are required.');
+          return;
+        }
+
+        const selectedTypes = getSelectedWorkTypes();
+        if (document.getElementById('workTypeOtherCb') && document.getElementById('workTypeOtherCb').checked) {
+          const other = document.getElementById('workTypeOther').value.trim();
+          if (!other) {
+            showWorkError('Please specify the other work type.');
+            return;
+          }
+          selectedTypes.push(other);
+        }
+        if (selectedTypes.length === 0) {
+          showWorkError('Please select at least one Work Type.');
+          return;
+        }
+
+        const btn = document.getElementById('workSubmitBtn');
+        const originalText = btn.innerText;
+        btn.innerText = 'Saving...';
+        btn.disabled = true;
+        statusDiv.className = 'hidden';
+
+        google.script.run
+          .withSuccessHandler(function(response) {
+            btn.innerText = originalText;
+            btn.disabled = false;
+            closeWorkClearanceForm();
+            loadWorkClearances();
+            if (response && response.conflicts && response.conflicts.length) {
+              alert('Logged.\n\nNote: work is already in progress at ' + station + ' by:\n' +
+                    response.conflicts.join('\n') + '\n\nCoordinate before starting.');
+            }
+          })
+          .withFailureHandler(function(err) {
+            btn.innerText = originalText;
+            btn.disabled = false;
+            showWorkError('Error: ' + ((err && err.message) ? err.message : err));
+          })
+          .saveWorkClearance({
+            sectionName: document.getElementById('workSectionName').value,
+            station: station,
+            date: date,
+            startTime: startTime,
+            endTime: endTime,
+            engineerName: engineerName,
+            contactNumber: contactNumber,
+            teamMembers: document.getElementById('workTeamMembers').value.trim(),
+            workTypes: selectedTypes.join(', '),
+            remarks: document.getElementById('workRemarks').value.trim()
+          });
+      }
+
+      function setWorkFilter(filter) {
+        currentWorkFilter = filter;
+        document.getElementById('btnWorkFilterActive').className = filter === 'active'
+          ? 'px-3 py-1.5 text-xs font-semibold rounded-full border bg-emerald-600 text-white border-emerald-600 transition'
+          : 'px-3 py-1.5 text-xs font-semibold rounded-full border bg-white text-slate-500 border-slate-200 transition';
+        document.getElementById('btnWorkFilterAll').className = filter === 'all'
+          ? 'px-3 py-1.5 text-xs font-semibold rounded-full border bg-slate-800 text-white border-slate-800 transition'
+          : 'px-3 py-1.5 text-xs font-semibold rounded-full border bg-white text-slate-500 border-slate-200 transition';
+        renderWorkClearances();
+      }
+
+      // Apps Script has no push channel, so the live board polls while it is visible.
+      function loadWorkClearances() {
+        google.script.run
+          .withSuccessHandler(function(list) {
+            workClearances = list || [];
+            renderWorkClearances();
+            updateWorkTabBadge();
+            const now = new Date();
+            document.getElementById('workBoardSynced').innerText =
+              ' · synced ' + String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0');
+            scheduleWorkRefresh();
+          })
+          .withFailureHandler(function(err) {
+            console.error('Failed to load work clearances', err);
+            scheduleWorkRefresh();
+          })
+          .getWorkClearances();
+      }
+
+      function scheduleWorkRefresh() {
+        if (workRefreshTimer) clearTimeout(workRefreshTimer);
+        // Only keep polling while the board is actually on screen.
+        if (document.getElementById('workClearanceView').classList.contains('hidden')) return;
+        workRefreshTimer = setTimeout(loadWorkClearances, WORK_REFRESH_MS);
+      }
+
+      function updateWorkTabBadge() {
+        const activeCount = workClearances.filter(w => w.status === 'ACTIVE' || w.status === 'OVERDUE').length;
+        const badge = document.getElementById('tabWorkActiveCount');
+        if (activeCount > 0) {
+          badge.innerText = activeCount;
+          badge.classList.remove('hidden');
+        } else {
+          badge.classList.add('hidden');
+        }
+      }
+
+      function formatRemaining(mins) {
+        if (mins === null || mins === undefined) return '';
+        const abs = Math.abs(mins);
+        const label = abs < 60 ? abs + 'm' : Math.floor(abs / 60) + 'h ' + (abs % 60) + 'm';
+        return mins < 0 ? label + ' overdue' : label + ' left';
+      }
+
+      function renderWorkClearances() {
+        const container = document.getElementById('workClearanceContainer');
+        const list = currentWorkFilter === 'active'
+          ? workClearances.filter(w => w.status === 'ACTIVE' || w.status === 'OVERDUE')
+          : workClearances;
+
+        if (!list.length) {
+          container.innerHTML = `
+            <div class="col-span-full flex flex-col items-center justify-center text-center py-16">
+              <div class="text-4xl mb-3">🦺</div>
+              <p class="text-slate-500 text-sm font-medium">${currentWorkFilter === 'active' ? 'No engineers on site right now.' : 'No work entries yet.'}</p>
+              <p class="text-slate-400 text-xs mt-1">Tap "+ Log Work" when starting work at a location.</p>
+            </div>`;
+          return;
+        }
+
+        container.innerHTML = list.map(w => {
+          const isOverdue = w.status === 'OVERDUE';
+          const isDone = w.status === 'COMPLETED';
+          const accent = isDone ? 'border-slate-200' : (isOverdue ? 'border-red-300' : 'border-emerald-300');
+          const statusBadge = isDone
+            ? '<span class="text-[10px] font-bold uppercase tracking-wide text-slate-500">Completed</span>'
+            : (isOverdue
+              ? '<span class="text-[10px] font-bold uppercase tracking-wide text-red-600">Overdue</span>'
+              : '<span class="text-[10px] font-bold uppercase tracking-wide text-emerald-700">On Site</span>');
+          const dotClass = isDone ? 'signal-closed' : (isOverdue ? 'signal-open' : 'signal-open');
+
+          const typeChips = (w.workTypesList || []).map(t =>
+            `<span class="inline-block text-[10px] font-semibold text-slate-600 bg-slate-100 rounded px-1.5 py-0.5 mr-1 mb-1">${escapeHtml(t)}</span>`
+          ).join('');
+
+          const actions = isDone ? '' : `
+            <div class="flex gap-2 mt-3 pt-2.5 border-t border-slate-100">
+              <button type="button" onclick="markWorkComplete('${escapeHtml(w.clearanceId)}')" class="flex-1 py-1.5 text-[11px] font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition">Mark Complete</button>
+              <button type="button" onclick="extendWork('${escapeHtml(w.clearanceId)}', 30)" class="py-1.5 px-3 text-[11px] font-bold text-slate-600 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg transition">+30m</button>
+            </div>`;
+
+          return `
+            <div class="p-3 relative border-2 ${accent} rounded-xl bg-white">
+              <div class="flex items-center gap-2 mb-2">
+                <span class="signal-dot ${dotClass}"></span>
+                <span class="text-sm font-bold text-slate-900 truncate">${escapeHtml(w.station)}</span>
+                ${statusBadge}
+              </div>
+              <div class="text-[11px] text-slate-500 mb-2">
+                <span class="font-mono font-semibold text-slate-700">${escapeHtml(w.startTime)} – ${escapeHtml(w.endTime)}</span>
+                ${!isDone && w.minutesRemaining !== null ? ` · <span class="${isOverdue ? 'text-red-600 font-bold' : 'text-emerald-700 font-semibold'}">${formatRemaining(w.minutesRemaining)}</span>` : ''}
+              </div>
+              <div class="mb-2">${typeChips}</div>
+              <div class="text-[11px] text-slate-600 space-y-0.5">
+                <div><span class="text-slate-400">Engineer:</span> <span class="font-semibold">${escapeHtml(w.engineerName)}</span></div>
+                <div><span class="text-slate-400">Contact:</span> <a href="tel:${escapeHtml(w.contactNumber)}" class="font-mono font-semibold text-blue-600 hover:underline" onclick="event.stopPropagation()">${escapeHtml(w.contactNumber)}</a></div>
+                ${w.teamMembers ? `<div><span class="text-slate-400">Team:</span> ${escapeHtml(w.teamMembers)}</div>` : ''}
+                ${w.remarks ? `<div><span class="text-slate-400">Remarks:</span> ${escapeHtml(w.remarks)}</div>` : ''}
+              </div>
+              ${actions}
+              <div class="absolute top-2.5 right-2.5 text-[10px] font-bold px-1.5 py-0.5 bg-slate-100 rounded text-slate-500">${escapeHtml(w.sectionName || '')}</div>
+            </div>`;
+        }).join('');
+      }
+
+      function markWorkComplete(clearanceId) {
+        if (!confirm('Mark this work as complete? NMS will see the location as clear.')) return;
+        google.script.run
+          .withSuccessHandler(function() { loadWorkClearances(); })
+          .withFailureHandler(function(err) { alert('Error: ' + ((err && err.message) ? err.message : err)); })
+          .completeWorkClearance(clearanceId);
+      }
+
+      function extendWork(clearanceId, minutes) {
+        google.script.run
+          .withSuccessHandler(function() { loadWorkClearances(); })
+          .withFailureHandler(function(err) { alert('Error: ' + ((err && err.message) ? err.message : err)); })
+          .extendWorkClearance(clearanceId, minutes);
+      }
+
+      function showRegisterWorkTypeModal() {
+        document.getElementById('registerWorkTypeError').classList.add('hidden');
+        document.getElementById('newWorkTypeName').value = '';
+        document.getElementById('registerWorkTypeModal').classList.remove('hidden');
+        document.getElementById('newWorkTypeName').focus();
+      }
+
+      function closeRegisterWorkTypeModal() {
+        document.getElementById('registerWorkTypeModal').classList.add('hidden');
+      }
+
+      function submitRegisterWorkType() {
+        const name = document.getElementById('newWorkTypeName').value.trim();
+        const errorDiv = document.getElementById('registerWorkTypeError');
+        errorDiv.classList.add('hidden');
+
+        if (!name) {
+          errorDiv.innerText = 'Please enter a work type.';
+          errorDiv.classList.remove('hidden');
+          return;
+        }
+
+        const btn = document.getElementById('registerWorkTypeBtn');
+        btn.disabled = true;
+        btn.innerText = 'Adding...';
+
+        google.script.run
+          .withSuccessHandler(function(response) {
+            btn.disabled = false;
+            btn.innerText = 'Add';
+            closeRegisterWorkTypeModal();
+            // Keep current ticks and pre-tick the newly added type.
+            const keep = getSelectedWorkTypes();
+            if (response && response.workType) keep.push(response.workType);
+            loadWorkTypesList(keep);
+          })
+          .withFailureHandler(function(err) {
+            btn.disabled = false;
+            btn.innerText = 'Add';
+            errorDiv.innerText = (err && err.message) ? err.message : String(err);
+            errorDiv.classList.remove('hidden');
+          })
+          .registerNewWorkType(name);
+      }
+    </script>
+  </head>
+
+  <body class="bg-[#F4F5F7] min-h-screen antialiased text-slate-800">
+
+    <!-- Header -->
+    <header class="bg-[#0F172A] text-white sticky top-0 z-30">
+      
+      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 flex flex-wrap items-center justify-between gap-3">
+
+        <div class="flex items-center gap-3">
+          <div class="w-9 h-9 rounded-lg bg-amber-600/20 border border-amber-500/40 flex items-center justify-center shrink-0">
+            <span class="signal-dot signal-open"></span>
+          </div>
+          <div>
+            <h1 class="font-display font-bold text-base sm:text-lg leading-tight tracking-tight">KAVACH JobCard_Record</h1>
+            <p class="text-[11px] text-slate-400 font-mono">Job Card Management System</p>
+          </div>
+        </div>
+        <div>
+                <!-- Medha India Logo -->
+        <img src="https://medhaindia.com/wpimages/wpfe45aae0_06.png" alt="Medha Logo" class="h-10 object-contain bg-white rounded p-1">
+        </div>
+
+        <div class="flex items-center gap-4">
+          <div class="hidden sm:flex items-center gap-4 font-mono text-xs pr-2">
+            <div class="text-center">
+              <div class="text-slate-400">Total</div>
+              <div id="statTotal" class="font-semibold text-white text-sm">0</div>
+            </div>
+            <div class="text-center">
+              <div class="text-amber-400">Open</div>
+              <div id="statOpen" class="font-semibold text-amber-300 text-sm">0</div>
+            </div>
+            <div class="text-center">
+              <div class="text-emerald-400">Closed</div>
+              <div id="statClosed" class="font-semibold text-emerald-300 text-sm">0</div>
+            </div>
+          </div>
+          <div class="relative">
+            <button type="button" id="settingsMenuBtn" onclick="toggleSettingsMenu(event)" title="Settings" class="w-9 h-9 rounded-full hover:bg-white/10 flex items-center justify-center text-slate-300 transition shrink-0">
+              <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor" class="w-5 h-5">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M9.594 3.94c.09-.542.56-.94 1.11-.94h2.593c.55 0 1.02.398 1.11.94l.213 1.281c.063.374.313.686.645.87.074.04.147.083.22.127.325.196.72.257 1.075.124l1.217-.456a1.125 1.125 0 0 1 1.37.49l1.296 2.247a1.125 1.125 0 0 1-.26 1.431l-1.003.827c-.293.24-.438.613-.431.992a6.759 6.759 0 0 1 0 .255c-.007.378.138.75.43.99l1.005.828c.424.35.534.954.26 1.43l-1.298 2.247a1.125 1.125 0 0 1-1.369.491l-1.217-.456c-.355-.133-.75-.072-1.076.124a6.57 6.57 0 0 1-.22.128c-.331.183-.581.495-.644.869l-.213 1.281c-.09.543-.56.94-1.11.94h-2.594c-.55 0-1.019-.398-1.11-.94l-.213-1.281c-.062-.374-.312-.686-.644-.87a6.52 6.52 0 0 1-.22-.127c-.325-.196-.72-.257-1.076-.124l-1.217.456a1.125 1.125 0 0 1-1.369-.49l-1.297-2.247a1.125 1.125 0 0 1 .26-1.431l1.004-.827c.292-.24.437-.613.43-.992a6.932 6.932 0 0 1 0-.255c.007-.378-.138-.75-.43-.99l-1.004-.828a1.125 1.125 0 0 1-.26-1.43l1.297-2.247a1.125 1.125 0 0 1 1.37-.491l1.216.456c.356.133.751.072 1.076-.124.072-.044.146-.087.22-.128.332-.183.582-.495.644-.869l.214-1.28Z" />
+                <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z" />
+              </svg>
+            </button>
+            <div id="settingsMenu" class="hidden absolute right-0 mt-2 w-56 bg-white border border-slate-200 rounded-xl shadow-2xl py-1.5 z-40 text-slate-800">
+              <button type="button" onclick="closeSettingsMenu(); showRegisterSectionModal();" class="w-full text-left px-4 py-2.5 text-xs font-semibold hover:bg-slate-50 transition">
+                Register New Section
+              </button>
+              <button type="button" onclick="closeSettingsMenu(); showRegisterLocoShedModal();" class="w-full text-left px-4 py-2.5 text-xs font-semibold hover:bg-slate-50 transition">
+                Register New Loco Shed
+              </button>
+              <button type="button" onclick="closeSettingsMenu(); showChangePasswordModal();" class="w-full text-left px-4 py-2.5 text-xs font-semibold hover:bg-slate-50 transition">
+                Change Override Password
+              </button>
+            </div>
+          </div>
+          <button type="button" onclick="initiateNewCase()" class="bg-amber-500 hover:bg-amber-400 active:bg-amber-600 text-slate-900 font-bold py-2.5 px-4 sm:px-5 rounded-xl text-sm transition shadow-sm whitespace-nowrap">
+            + New Case
+          </button>
+        </div>
+      </div>
+      <div class="rail-line"></div>
+    </header>
+
+    <!-- View Tabs -->
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-4">
+      <div class="flex gap-2">
+        <button type="button" id="tabCases" onclick="showCasesView()" class="px-4 py-2 text-xs font-bold rounded-lg border transition bg-slate-900 text-white border-slate-900">Case Board</button>
+        <button type="button" id="tabDashboard" onclick="showDashboardView()" class="px-4 py-2 text-xs font-bold rounded-lg border transition bg-white text-slate-500 border-slate-200 hover:border-slate-400">Dashboard</button>
+        <button type="button" id="tabWorkClearance" onclick="showWorkClearanceView()" class="px-4 py-2 text-xs font-bold rounded-lg border transition bg-white text-slate-500 border-slate-200 hover:border-slate-400">
+          Work Clearance <span id="tabWorkActiveCount" class="hidden ml-1 px-1.5 py-0.5 rounded-full bg-emerald-500 text-white text-[10px]">0</span>
+        </button>
+      </div>
+    </div>
+
+    <div id="caseBoardView">
+    <!-- Toolbar -->
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-5">
+      <div class="bg-white border border-slate-200 rounded-2xl p-3.5 flex flex-col lg:flex-row lg:items-center gap-3">
+        <div class="relative flex-1 min-w-[200px]">
+          <input type="text" id="textFilter" oninput="executeCombinedFilter()" placeholder="Search job no, loco, station, failure..." class="w-full pl-3.5 pr-3 py-2.5 text-sm border rounded-xl border-slate-200 focus:ring-2 focus:ring-amber-500/20 focus:border-amber-400 focus:outline-none bg-slate-50 transition">
+        </div>
+
+        <select id="sectionFilterSelect" onchange="setSectionFilter(this.value)" class="p-2.5 text-sm border rounded-xl border-slate-200 focus:ring-1 focus:ring-amber-400 focus:outline-none bg-slate-50">
+          <option value="ALL">All Sections</option>
+          <option value="WR1">WR1</option>
+          <option value="WR2">WR2</option>
+          <option value="WR4">WR4</option>
+          <option value="NR1">NR1</option>
+          <option value="NR2">NR2</option>
+          <option value="SCR">SCR</option>
+          <option value="SECR">SECR</option>
+          <option value="Others">Others</option>
+        </select>
+
+        <div class="flex items-center gap-2">
+          <input type="date" id="dateFilter" onchange="executeCombinedFilter()" class="p-2.5 text-sm border rounded-xl border-slate-200 focus:ring-1 focus:ring-amber-400 focus:outline-none bg-slate-50">
+          <button type="button" onclick="clearDateFilter()" class="text-xs text-slate-400 hover:text-red-500 font-semibold px-1 shrink-0">Clear</button>
+        </div>
+
+        <div class="flex gap-1.5">
+          <button type="button" id="btnFilterAll" onclick="setStatusFilter('all')" class="px-3.5 py-1.5 text-xs font-semibold rounded-full border bg-amber-600 text-white border-amber-600 transition">All</button>
+          <button type="button" id="btnFilterOpen" onclick="setStatusFilter('open')" class="px-3.5 py-1.5 text-xs font-semibold rounded-full border bg-white text-slate-500 border-slate-200 transition">Open</button>
+          <button type="button" id="btnFilterClosed" onclick="setStatusFilter('closed')" class="px-3.5 py-1.5 text-xs font-semibold rounded-full border bg-white text-slate-500 border-slate-200 transition">Closed</button>
+        </div>
+      </div>
+      <div id="listStatus" class="text-[11px] text-slate-400 font-medium mt-2.5 mb-1 font-mono"></div>
+    </div>
+
+    <!-- Case Grid -->
+    <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pb-16">
+      <div id="reportsContainer" class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3 mt-2"></div>
+    </main>
+    </div>
+
+    <!-- Dashboard View -->
+    <div id="dashboardView" class="hidden max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-5 pb-16">
+      <div id="dashboardContent"></div>
+    </div>
+
+    <!-- Work Clearance View (live NMS board) -->
+    <div id="workClearanceView" class="hidden max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-5 pb-16">
+      <div class="bg-white border border-slate-200 rounded-2xl p-3.5 flex flex-col sm:flex-row sm:items-center gap-3 mb-4">
+        <div class="flex-1 min-w-0">
+          <h2 class="text-sm font-display font-bold text-slate-900">Live Work Board</h2>
+          <p class="text-[11px] text-slate-400 mt-0.5">
+            Engineers on site right now &mdash; hold loco movement toward these locations.
+            <span id="workBoardSynced" class="font-mono"></span>
+          </p>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+          <div class="flex gap-1.5">
+            <button type="button" id="btnWorkFilterActive" onclick="setWorkFilter('active')" class="px-3 py-1.5 text-xs font-semibold rounded-full border bg-emerald-600 text-white border-emerald-600 transition">On Site</button>
+            <button type="button" id="btnWorkFilterAll" onclick="setWorkFilter('all')" class="px-3 py-1.5 text-xs font-semibold rounded-full border bg-white text-slate-500 border-slate-200 transition">All</button>
+          </div>
+          <button type="button" onclick="loadWorkClearances()" title="Refresh now" class="w-9 h-9 rounded-xl border border-slate-200 hover:bg-slate-50 flex items-center justify-center text-slate-500 transition shrink-0">
+            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" class="w-4 h-4">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992V4.356m-4.993 4.992-3.181-3.183a8.25 8.25 0 0 0-13.803 3.7M4.031 9.865v4.99h4.992m-4.992 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7" />
+            </svg>
+          </button>
+          <button type="button" onclick="openWorkClearanceForm()" class="bg-emerald-600 hover:bg-emerald-500 active:bg-emerald-700 text-white font-bold py-2.5 px-4 rounded-xl text-sm transition shadow-sm whitespace-nowrap">
+            + Log Work
+          </button>
+        </div>
+      </div>
+      <div id="workClearanceContainer" class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3"></div>
+    </div>
+
+    <!-- Work Clearance Entry Drawer -->
+    <div id="workDrawer" class="hidden fixed inset-0 z-40">
+      <div id="workDrawerBackdrop" class="absolute inset-0 bg-slate-900/50 backdrop-blur-sm opacity-0" onclick="closeWorkClearanceForm()" style="transition: opacity .32s ease;"></div>
+      <div id="workDrawerPanel" class="absolute right-0 top-0 h-full w-full sm:max-w-xl bg-[#F4F5F7] shadow-2xl overflow-y-auto" style="transform: translateX(100%); transition: transform .32s cubic-bezier(.4,0,.2,1);">
+
+        <div class="sticky top-0 bg-white border-b border-slate-200 px-5 sm:px-8 py-4 flex items-center justify-between z-10">
+          <div>
+            <h2 class="text-lg font-display font-bold text-slate-900">Log Work Details</h2>
+            <p class="text-xs text-slate-400 mt-0.5">Visible to NMS the moment you save.</p>
+          </div>
+          <button type="button" onclick="closeWorkClearanceForm()" aria-label="Close" class="w-9 h-9 rounded-full hover:bg-slate-100 flex items-center justify-center text-slate-500 transition shrink-0">
+            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" class="w-5 h-5">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+
+        <div class="px-5 sm:px-8 py-6">
+          <form id="workClearanceForm" novalidate onsubmit="event.preventDefault(); submitWorkClearance();" class="space-y-5">
+            <div id="workStatusMessage" class="hidden"></div>
+
+            <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+              <h3 class="text-xs font-bold text-slate-500 uppercase tracking-widest mb-4 pb-2 border-b border-slate-100">
+                1 &nbsp;&middot;&nbsp; Work Location &amp; Window
+              </h3>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
+                <div>
+                  <label class="block text-xs font-semibold text-slate-500 mb-1">Section</label>
+                  <select id="workSectionName" class="w-full rounded-xl border-slate-200 p-2.5 bg-white border h-[46px] focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-400 focus:outline-none"></select>
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-500 mb-1">Work Location (Station)</label>
+                  <input type="text" id="workStation" placeholder="Station name" class="w-full rounded-xl border-slate-200 p-2.5 bg-white border focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-400 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-500 mb-1">Date</label>
+                  <input type="date" id="workDate" class="w-full rounded-xl border-slate-200 p-2.5 bg-white border focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-400 focus:outline-none">
+                </div>
+                <div class="grid grid-cols-2 gap-3">
+                  <div>
+                    <label class="block text-xs font-semibold text-slate-500 mb-1">Start Time</label>
+                    <input type="time" id="workStartTime" class="w-full rounded-xl border-slate-200 p-2.5 bg-white border focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-400 focus:outline-none">
+                  </div>
+                  <div>
+                    <label class="block text-xs font-semibold text-slate-500 mb-1">End Time</label>
+                    <input type="time" id="workEndTime" class="w-full rounded-xl border-slate-200 p-2.5 bg-white border focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-400 focus:outline-none">
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+              <h3 class="text-xs font-bold text-slate-500 uppercase tracking-widest mb-4 pb-2 border-b border-slate-100">
+                2 &nbsp;&middot;&nbsp; Engineer &amp; Team
+              </h3>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
+                <div>
+                  <label class="block text-xs font-semibold text-slate-500 mb-1">Engineer Name</label>
+                  <input type="text" id="workEngineerName" class="w-full rounded-xl border-slate-200 p-2.5 bg-white border focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-400 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-500 mb-1">Contact Number</label>
+                  <input type="tel" id="workContactNumber" placeholder="Mobile number" class="w-full rounded-xl border-slate-200 p-2.5 bg-white border focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-400 focus:outline-none">
+                </div>
+                <div class="sm:col-span-2">
+                  <label class="block text-xs font-semibold text-slate-500 mb-1">Persons Involved in Team</label>
+                  <input type="text" id="workTeamMembers" placeholder="Comma-separated names" class="w-full rounded-xl border-slate-200 p-2.5 bg-white border focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-400 focus:outline-none">
+                </div>
+              </div>
+            </div>
+
+            <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+              <div class="flex items-center justify-between mb-4 pb-2 border-b border-slate-100">
+                <h3 class="text-xs font-bold text-slate-500 uppercase tracking-widest">
+                  3 &nbsp;&middot;&nbsp; Work Type
+                </h3>
+                <button type="button" onclick="showRegisterWorkTypeModal()" class="text-[10px] font-bold text-emerald-600 hover:text-emerald-700">+ New Work Type</button>
+              </div>
+              <p class="text-[11px] text-slate-400 mb-3">Select all that apply.</p>
+              <div id="workTypesCheckboxes" class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-sm"></div>
+              <div id="workTypeOtherContainer" class="hidden mt-3">
+                <label class="block text-xs font-semibold text-slate-500 mb-1">Specify Other Work Type</label>
+                <input type="text" id="workTypeOther" placeholder="Enter work type..." class="w-full rounded-xl border-slate-200 p-2.5 bg-white border focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-400 focus:outline-none">
+              </div>
+              <div class="mt-4">
+                <label class="block text-xs font-semibold text-slate-500 mb-1">Remarks (If Any)</label>
+                <input type="text" id="workRemarks" class="w-full rounded-xl border-slate-200 p-2.5 bg-white border focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-400 focus:outline-none">
+              </div>
+            </div>
+
+            <div class="flex justify-end gap-3 pt-1 pb-8">
+              <button type="button" onclick="closeWorkClearanceForm()" class="text-slate-500 hover:text-slate-700 font-semibold py-3 px-6 rounded-xl text-sm transition">Cancel</button>
+              <button type="submit" id="workSubmitBtn" class="bg-emerald-600 hover:bg-emerald-500 active:bg-emerald-700 text-white font-bold py-3 px-10 rounded-xl text-sm transition shadow-md active:scale-[0.98]">
+                Start Work
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+
+    <!-- Register New Work Type Modal -->
+    <div id="registerWorkTypeModal" class="hidden fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+      <div class="bg-white p-6 rounded-2xl shadow-2xl w-full max-w-sm">
+        <h3 class="text-sm font-bold text-slate-800 mb-2">Add Work Type</h3>
+        <p class="text-xs text-slate-400 mb-4">Becomes a permanent option in the Work Type list for everyone.</p>
+        <div id="registerWorkTypeError" class="hidden mb-3 p-2.5 bg-red-50 border border-red-200 text-red-700 rounded-lg text-xs font-semibold"></div>
+        <input type="text" id="newWorkTypeName" placeholder="e.g. Cable Laying" onkeydown="if(event.key === 'Enter') submitRegisterWorkType()" class="w-full border rounded-xl p-3 mb-4 focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-400 focus:outline-none text-sm bg-slate-50 border-slate-200">
+        <div class="flex justify-end gap-2.5">
+          <button onclick="closeRegisterWorkTypeModal()" class="px-4 py-2.5 text-xs font-bold text-slate-500 hover:text-slate-700 transition">Cancel</button>
+          <button id="registerWorkTypeBtn" onclick="submitRegisterWorkType()" class="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 active:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow transition">Add</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Editor Drawer (slide-over, replaces the old fixed side panel) -->
+    <div id="editorDrawer" class="hidden fixed inset-0 z-40">
+      <div id="drawerBackdrop" class="absolute inset-0 bg-slate-900/50 backdrop-blur-sm opacity-0" onclick="closeEditorDrawer()" style="transition: opacity .32s ease;"></div>
+      <div id="drawerPanel" class="absolute right-0 top-0 h-full w-full sm:max-w-2xl bg-[#F4F5F7] shadow-2xl overflow-y-auto" style="transform: translateX(100%);">
+
+        <div class="sticky top-0 bg-white border-b border-slate-200 px-5 sm:px-8 py-4 flex items-center justify-between z-10">
+          <div>
+            <h2 id="formTitle" class="text-lg sm:text-xl font-display font-bold text-slate-900">Case</h2>
+            <p class="text-xs text-slate-400 mt-0.5">Updates save directly to the linked spreadsheet.</p>
+          </div>
+          <button type="button" onclick="closeEditorDrawer()" aria-label="Close" class="w-9 h-9 rounded-full hover:bg-slate-100 flex items-center justify-center text-slate-500 transition shrink-0">
+            <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" class="w-5 h-5">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+
+        <div id="editorFormContainer" class="px-5 sm:px-8 py-6">
+
+          <!-- Audit Trail (read-only) -->
+          <div id="auditTrailContainer" class="hidden mb-5 p-3 bg-white border border-slate-200 rounded-xl text-[11px] text-slate-500 flex flex-wrap gap-x-6 gap-y-1">
+            <span><b class="text-slate-600">Reported:</b> <span id="auditReportedOn">-</span></span>
+            <span><b class="text-slate-600">Last Updated:</b> <span id="auditLastUpdated">-</span></span>
+            <span><b class="text-slate-600">By:</b> <span id="auditLastUpdatedBy">-</span></span>
+          </div>
+
+          <!-- novalidate: all validation is handled in JS (handleFormSubmit) so a hidden or
+               conditionally-required field can never silently block the submit event. -->
+          <form id="jobCardForm" novalidate onsubmit="event.preventDefault(); handleFormSubmit(this);" class="space-y-5">
+            <input type="hidden" id="jobCardNo" name="jobCardNo">
+            <div id="statusMessage" class="hidden"></div>
+
+            <!-- Initial Report -->
+            <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+              <div class="flex items-center justify-between mb-4 pb-2 border-b border-slate-100">
+                <h3 class="text-xs font-bold text-slate-500 uppercase tracking-widest">
+                  1 &nbsp;·&nbsp; Initial Failure Report
+                </h3>
+                <span class="text-[10px] font-semibold text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-full">Can be saved on its own</span>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-sm">
+                <div>
+                  <label class="block text-xs font-semibold text-slate-500 mb-1">Date</label>
+                  <input type="date" id="date" name="date" class="w-full rounded-xl border-slate-200 p-2.5 bg-white border focus:ring-2 focus:ring-amber-500/20 focus:border-amber-400 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-500 mb-1">Time of Issue</label>
+                  <input type="time" id="timeOfIssue" name="timeOfIssue" class="w-full rounded-xl border-slate-200 p-2.5 bg-white border focus:ring-2 focus:ring-amber-500/20 focus:border-amber-400 focus:outline-none">
+                </div>
+                <div>
+                  <div class="flex items-center justify-between mb-1">
+                    <label class="block text-xs font-semibold text-slate-500">Section Name</label>
+                    <button type="button" onclick="showRegisterSectionModal()" class="text-[10px] font-bold text-amber-600 hover:text-amber-700">+ New Section</button>
+                  </div>
+                  <select id="sectionName" name="sectionName" class="w-full rounded-xl border-slate-200 p-2.5 bg-white border h-[46px] focus:ring-2 focus:ring-amber-500/20 focus:border-amber-400 focus:outline-none">
+                    <option value="WR1">WR1</option>
+                    <option value="WR2">WR2</option>
+                    <option value="WR4">WR4</option>
+                    <option value="NR1">NR1</option>
+                    <option value="NR2">NR2</option>
+                    <option value="SCR">SCR</option>
+                    <option value="SECR">SECR</option>
+                    <option value="Others">Others</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-500 mb-1">Failure In</label>
+                  <select id="failureIn" name="Failure In" onchange="evaluateFailureVisibility(this.value)" class="w-full rounded-xl border-slate-200 p-2.5 bg-white border h-[46px] focus:ring-2 focus:ring-amber-500/20 focus:border-amber-400 focus:outline-none">
+                    <option value="">-- Select --</option>
+                    <option value="LTCAS">LTCAS</option>
+                    <option value="STCAS">STCAS</option>
+                    <option value="Common">Common</option>
+                  </select>
+                </div>
+                <div id="stationFieldContainer">
+                  <label class="block text-xs font-semibold text-slate-500 mb-1">Station</label>
+                  <input type="text" id="Station" name="Station" class="w-full rounded-xl border-slate-200 p-2.5 bg-white border focus:ring-2 focus:ring-amber-500/20 focus:border-amber-400 focus:outline-none">
+                </div>
+                <div id="locoNoFieldContainer">
+                  <label class="block text-xs font-semibold text-slate-500 mb-1">Loco No</label>
+                  <input type="text" id="locoNo" name="locoNo" class="w-full rounded-xl border-slate-200 p-2.5 bg-white border focus:ring-2 focus:ring-amber-500/20 focus:border-amber-400 focus:outline-none">
+                </div>
+                <div id="locoTypeFieldContainer">
+                  <label class="block text-xs font-semibold text-slate-500 mb-1">Loco Type</label>
+                  <input type="text" id="locoType" name="locoType" class="w-full rounded-xl border-slate-200 p-2.5 bg-white border focus:ring-2 focus:ring-amber-500/20 focus:border-amber-400 focus:outline-none">
+                </div>
+                <div id="locoShedFieldContainer">
+                  <div class="flex items-center justify-between mb-1">
+                    <label class="block text-xs font-semibold text-slate-500">Loco Shed</label>
+                    <button type="button" onclick="showRegisterLocoShedModal()" class="text-[10px] font-bold text-amber-600 hover:text-amber-700">+ New Loco Shed</button>
+                  </div>
+                  <select id="locoShed" name="locoShed" class="w-full rounded-xl border-slate-200 p-2.5 bg-white border h-[46px] focus:ring-2 focus:ring-amber-500/20 focus:border-amber-400 focus:outline-none">
+                    <option value="">-- Select --</option>
+                    <option value="BL">BL</option>
+                    <option value="NGP">NGP</option>
+                    <option value="BRC-E">BRC-E</option>
+                    <option value="KJGY">KJGY</option>
+                    <option value="GZB-E">GZB-E</option>
+                    <option value="Vatva-D">Vatva-D</option>
+                    <option value="BL-E">BL-E</option>
+                    <option value="SBI-D">SBI-D</option>
+                    <option value="RTM-D">RTM-D</option>
+                    <option value="TKD-D">TKD-D</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-500 mb-1">Reported By</label>
+                  <input type="text" id="reportedBy" name="reportedBy" class="w-full rounded-xl border-slate-200 p-2.5 bg-white border focus:ring-2 focus:ring-amber-500/20 focus:border-amber-400 focus:outline-none">
+                </div>
+                <div id="causeFieldContainer">
+                  <label class="block text-xs font-semibold text-slate-500 mb-1">Cause</label>
+                  <select id="causeDropdown" name="causeDropdown" onchange="evaluateCauseVisibility(this.value)" class="w-full rounded-xl border-slate-200 p-2.5 bg-white border h-[46px] focus:ring-2 focus:ring-amber-500/20 focus:border-amber-400 focus:outline-none">
+                    <option value="">-- Select --</option>
+                    <option value="Relay_Failure">Relay_Failure</option>
+                    <option value="Tag_Miss">Tag_Miss</option>
+                    <option value="Radio_Failure">Radio_Failure</option>
+                    <option value="STCAS_Failure">STCAS_Failure</option>
+                    <option value="Battery_Failure">Battery_Failure</option>
+                    <option value="Hut__Failure">Hut__Failure</option>
+                    <option value="S2S_Fail">S2S_Fail</option>
+                    <option value="EVL/NMS Issue">EVL/NMS Issue</option>
+                    <option value="EI-LNK_Failure">EI-LNK_Failure</option>
+                    <option value="Others">Others</option>
+                  </select>
+                </div>
+                <div id="causeCustomContainer" class="hidden sm:col-span-2 lg:col-span-3">
+                  <label class="block text-xs font-semibold text-slate-500 mb-1">Specify Cause</label>
+                  <input type="text" id="causeManual" name="causeManual" placeholder="Enter cause..." class="w-full rounded-xl border-slate-200 p-2.5 bg-white border focus:ring-2 focus:ring-amber-500/20 focus:border-amber-400 focus:outline-none">
+                </div>
+
+                <div class="sm:col-span-2 lg:col-span-3">
+                  <label class="block text-xs font-semibold text-slate-500 mb-1">Description of Failure</label>
+                  <input type="text" id="descFailure" name="descFailure" class="w-full rounded-xl border-slate-200 p-2.5 bg-white border focus:ring-2 focus:ring-amber-500/20 focus:border-amber-400 focus:outline-none">
+                </div>
+              </div>
+            </div>
+
+            <!-- Loco Attention -->
+            <div id="locoAttentionContainer" class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+              <h3 class="text-xs font-bold text-slate-500 uppercase tracking-widest mb-4 pb-2 border-b border-slate-100">
+                2 &nbsp;·&nbsp; Loco Attention
+              </h3>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
+                <div class="sm:col-span-2">
+                  <label class="block text-xs font-semibold text-slate-500 mb-1">Testing of Loco with Station Simulator/Section</label>
+                  <input type="text" id="stationTesting" name="stationTesting" class="w-full rounded-xl border-slate-200 p-2.5 bg-white border focus:ring-2 focus:ring-amber-500/20 focus:border-amber-400 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-500 mb-1">Any other Observation(s) in Loco</label>
+                  <input type="text" id="shedColL" name="shedColL" class="w-full rounded-xl border-slate-200 p-2.5 bg-white border focus:ring-2 focus:ring-amber-500/20 focus:border-amber-400 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-500 mb-1">Work Attention Details (Loco Shed)</label>
+                  <input type="text" id="shedColM" name="shedColM" class="w-full rounded-xl border-slate-200 p-2.5 bg-white border focus:ring-2 focus:ring-amber-500/20 focus:border-amber-400 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-500 mb-1">Brake Test</label>
+                  <select id="shedColNDropdown" name="shedColNDropdown" onchange="evaluateBrakeTestVisibility(this.value)" class="w-full rounded-xl border-slate-200 p-2.5 bg-white border h-[46px] focus:ring-2 focus:ring-amber-500/20 focus:border-amber-400 focus:outline-none">
+                    <option value="">-- Select Status --</option>
+                    <option value="SUCCESS">SUCCESS</option>
+                    <option value="FAIL">FAIL</option>
+                    <option value="OTHERS">Other (Manual Entry)</option>
+                  </select>
+                </div>
+                <div id="brakeCustomInputContainer" class="hidden sm:col-span-2">
+                  <label class="block text-xs font-semibold text-slate-500 mb-1">Specify Custom Brake Details</label>
+                  <input type="text" id="shedColN" name="shedColN" placeholder="Enter brake observations..." class="w-full rounded-xl border-slate-200 p-2.5 bg-white border focus:ring-2 focus:ring-amber-500/20 focus:border-amber-400 focus:outline-none">
+                </div>
+              </div>
+            </div>
+
+            <!-- Station Attention -->
+            <div id="stationAttentionContainer" class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+              <h3 class="text-xs font-bold text-slate-500 uppercase tracking-widest mb-4 pb-2 border-b border-slate-100">
+                3 &nbsp;·&nbsp; Station Team Attention
+              </h3>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
+                <div>
+                  <label class="block text-xs font-semibold text-slate-500 mb-1">Observations in Station</label>
+                  <input type="text" id="stationObservations" name="stationObservations" class="w-full rounded-xl border-slate-200 p-2.5 bg-white border focus:ring-2 focus:ring-amber-500/20 focus:border-amber-400 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-500 mb-1">Work Attention Details (Station)</label>
+                  <input type="text" id="stationWorkAttention" name="stationWorkAttention" class="w-full rounded-xl border-slate-200 p-2.5 bg-white border focus:ring-2 focus:ring-amber-500/20 focus:border-amber-400 focus:outline-none">
+                </div>
+              </div>
+            </div>
+
+            <!-- Common Attention Details -->
+            <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+              <h3 class="text-xs font-bold text-slate-500 uppercase tracking-widest mb-4 pb-2 border-b border-slate-100">
+                4 &nbsp;·&nbsp; Common Attention Details
+              </h3>
+              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-sm">
+                <div>
+                  <label class="block text-xs font-semibold text-slate-500 mb-1">Attention Date</label>
+                  <input type="date" id="commonAttentionDate" name="commonAttentionDate" class="w-full rounded-xl border-slate-200 p-2.5 bg-white border focus:ring-2 focus:ring-amber-500/20 focus:border-amber-400 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-500 mb-1">Attention Time</label>
+                  <input type="time" id="commonAttentionTime" name="commonAttentionTime" class="w-full rounded-xl border-slate-200 p-2.5 bg-white border focus:ring-2 focus:ring-amber-500/20 focus:border-amber-400 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-500 mb-1">Emp ID</label>
+                  <input type="text" id="commonEmpId" name="commonEmpId" class="w-full rounded-xl border-slate-200 p-2.5 bg-white border focus:ring-2 focus:ring-amber-500/20 focus:border-amber-400 focus:outline-none">
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-500 mb-1">Name</label>
+                  <input type="text" id="commonName" name="commonName" class="w-full rounded-xl border-slate-200 p-2.5 bg-white border focus:ring-2 focus:ring-amber-500/20 focus:border-amber-400 focus:outline-none">
+                </div>
+                
+                <div>
+                  <label class="block text-xs font-semibold text-slate-500 mb-1">Designation</label>
+                  <select id="commonDestinationDropdown" name="commonDestinationDropdown" onchange="evaluateDestinationVisibility(this.value)" class="w-full rounded-xl border-slate-200 p-2.5 bg-white border h-[46px] focus:ring-2 focus:ring-amber-500/20 focus:border-amber-400 focus:outline-none">
+                    <option value="">-- Select --</option>
+                    <option value="Service Engineer">Service Engineer</option>
+                    <option value="Service Fitter">Service Fitter</option>
+                    <option value="Service Technician">Service Technician</option>
+                    <option value="OTHERS">Other (Manual Entry)</option>
+                  </select>
+                </div>
+                <div id="destinationCustomContainer" class="hidden sm:col-span-2 lg:col-span-3">
+                  <label class="block text-xs font-semibold text-slate-500 mb-1">Specify Designation</label>
+                  <input type="text" id="commonDestinationManual" name="commonDestinationManual" placeholder="Enter designation..." class="w-full rounded-xl border-slate-200 p-2.5 bg-white border focus:ring-2 focus:ring-amber-500/20 focus:border-amber-400 focus:outline-none">
+                </div>
+
+                <div class="sm:col-span-2 lg:col-span-3">
+                  <label class="block text-xs font-semibold text-slate-500 mb-1">Remarks (If Any)</label>
+                  <input type="text" id="commonRemarks" name="commonRemarks" class="w-full rounded-xl border-slate-200 p-2.5 bg-white border focus:ring-2 focus:ring-amber-500/20 focus:border-amber-400 focus:outline-none">
+                </div>
+              </div>
+            </div>
+
+            <!-- Footer Action Bar -->
+            <div class="flex justify-end gap-3 pt-1 pb-8">
+              <button type="button" onclick="closeEditorDrawer()" class="text-slate-500 hover:text-slate-700 font-semibold py-3 px-6 rounded-xl text-sm transition">
+                Cancel
+              </button>
+              <button type="submit" id="submitBtn" class="bg-amber-500 hover:bg-amber-600 active:bg-amber-700 text-white font-bold py-3 px-10 rounded-xl text-sm transition shadow-md active:scale-[0.98]">
+                Save Case
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+
+    <!-- Password Prompt Security Modal -->
+    <div id="passwordModal" class="hidden fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+      <div class="bg-white p-6 rounded-2xl shadow-2xl w-full max-w-sm">
+        <h3 class="text-sm font-bold text-slate-800 mb-2">Security Verification Required</h3>
+        <p class="text-xs text-slate-400 mb-4">Enter the override password to open this closed case.</p>
+        <input type="password" id="passwordInput" onkeydown="if(event.key === 'Enter') checkPassword()" class="w-full border rounded-xl p-3 mb-4 focus:ring-2 focus:ring-amber-500/20 focus:border-amber-400 focus:outline-none text-sm bg-slate-50 border-slate-200" placeholder="••••••••">
+        <div class="flex justify-end gap-2.5">
+          <button onclick="closePasswordModal()" class="px-4 py-2.5 text-xs font-bold text-slate-500 hover:text-slate-700 transition">Cancel</button>
+          <button onclick="checkPassword()" class="px-5 py-2.5 bg-amber-500 hover:bg-amber-600 active:bg-amber-700 text-white rounded-xl text-xs font-bold shadow transition">Submit</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Change Override Password Modal (owner-only, enforced server-side) -->
+    <div id="changePasswordModal" class="hidden fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+      <div class="bg-white p-6 rounded-2xl shadow-2xl w-full max-w-sm">
+        <h3 class="text-sm font-bold text-slate-800 mb-2">Change Override Password</h3>
+        <p class="text-xs text-slate-400 mb-4">Only the account owner can update this. The current password is required.</p>
+        <div id="changePasswordError" class="hidden mb-3 p-2.5 bg-red-50 border border-red-200 text-red-700 rounded-lg text-xs font-semibold"></div>
+        <input type="password" id="cpCurrentPassword" placeholder="Current password" class="w-full border rounded-xl p-3 mb-3 focus:ring-2 focus:ring-amber-500/20 focus:border-amber-400 focus:outline-none text-sm bg-slate-50 border-slate-200">
+        <input type="password" id="cpNewPassword" placeholder="New password" class="w-full border rounded-xl p-3 mb-3 focus:ring-2 focus:ring-amber-500/20 focus:border-amber-400 focus:outline-none text-sm bg-slate-50 border-slate-200">
+        <input type="password" id="cpConfirmPassword" placeholder="Confirm new password" onkeydown="if(event.key === 'Enter') submitChangePassword()" class="w-full border rounded-xl p-3 mb-4 focus:ring-2 focus:ring-amber-500/20 focus:border-amber-400 focus:outline-none text-sm bg-slate-50 border-slate-200">
+        <div class="flex justify-end gap-2.5">
+          <button onclick="closeChangePasswordModal()" class="px-4 py-2.5 text-xs font-bold text-slate-500 hover:text-slate-700 transition">Cancel</button>
+          <button id="cpSubmitBtn" onclick="submitChangePassword()" class="px-5 py-2.5 bg-amber-500 hover:bg-amber-600 active:bg-amber-700 text-white rounded-xl text-xs font-bold shadow transition">Update</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Register New Section Modal -->
+    <div id="registerSectionModal" class="hidden fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+      <div class="bg-white p-6 rounded-2xl shadow-2xl w-full max-w-sm">
+        <h3 class="text-sm font-bold text-slate-800 mb-2">Register New Section</h3>
+        <p class="text-xs text-slate-400 mb-4">Creates a new sheet with the same columns as your other sections, ready to use immediately.</p>
+        <div id="registerSectionError" class="hidden mb-3 p-2.5 bg-red-50 border border-red-200 text-red-700 rounded-lg text-xs font-semibold"></div>
+        <input type="text" id="newSectionName" placeholder="e.g. WR5, ECR..." onkeydown="if(event.key === 'Enter') submitRegisterSection()" class="w-full border rounded-xl p-3 mb-4 focus:ring-2 focus:ring-amber-500/20 focus:border-amber-400 focus:outline-none text-sm bg-slate-50 border-slate-200">
+        <div class="flex justify-end gap-2.5">
+          <button onclick="closeRegisterSectionModal()" class="px-4 py-2.5 text-xs font-bold text-slate-500 hover:text-slate-700 transition">Cancel</button>
+          <button id="registerSectionBtn" onclick="submitRegisterSection()" class="px-5 py-2.5 bg-amber-500 hover:bg-amber-600 active:bg-amber-700 text-white rounded-xl text-xs font-bold shadow transition">Register</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Register New Loco Shed Modal -->
+    <div id="registerLocoShedModal" class="hidden fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+      <div class="bg-white p-6 rounded-2xl shadow-2xl w-full max-w-sm">
+        <h3 class="text-sm font-bold text-slate-800 mb-2">Register New Loco Shed</h3>
+        <p class="text-xs text-slate-400 mb-4">Adds the shed to the dropdown and sets up who gets notified for LTCAS failures there.</p>
+        <div id="registerLocoShedError" class="hidden mb-3 p-2.5 bg-red-50 border border-red-200 text-red-700 rounded-lg text-xs font-semibold"></div>
+        <input type="text" id="newLocoShedName" placeholder="Loco Shed name (e.g. ABC-D)" class="w-full border rounded-xl p-3 mb-3 focus:ring-2 focus:ring-amber-500/20 focus:border-amber-400 focus:outline-none text-sm bg-slate-50 border-slate-200">
+        <input type="text" id="newLocoShedIncharge" placeholder="Incharge Name" class="w-full border rounded-xl p-3 mb-3 focus:ring-2 focus:ring-amber-500/20 focus:border-amber-400 focus:outline-none text-sm bg-slate-50 border-slate-200">
+        <input type="email" id="newLocoShedMail1" placeholder="Mail 1" class="w-full border rounded-xl p-3 mb-3 focus:ring-2 focus:ring-amber-500/20 focus:border-amber-400 focus:outline-none text-sm bg-slate-50 border-slate-200">
+        <input type="email" id="newLocoShedMail2" placeholder="Mail 2 (optional)" class="w-full border rounded-xl p-3 mb-3 focus:ring-2 focus:ring-amber-500/20 focus:border-amber-400 focus:outline-none text-sm bg-slate-50 border-slate-200">
+        <input type="email" id="newLocoShedMail3" placeholder="Mail 3 (optional)" onkeydown="if(event.key === 'Enter') submitRegisterLocoShed()" class="w-full border rounded-xl p-3 mb-4 focus:ring-2 focus:ring-amber-500/20 focus:border-amber-400 focus:outline-none text-sm bg-slate-50 border-slate-200">
+        <div class="flex justify-end gap-2.5">
+          <button onclick="closeRegisterLocoShedModal()" class="px-4 py-2.5 text-xs font-bold text-slate-500 hover:text-slate-700 transition">Cancel</button>
+          <button id="registerLocoShedBtn" onclick="submitRegisterLocoShed()" class="px-5 py-2.5 bg-amber-500 hover:bg-amber-600 active:bg-amber-700 text-white rounded-xl text-xs font-bold shadow transition">Register</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- App Splash/Loading Screen -->
+    <div id="splashScreen" class="fixed inset-0 z-[100] bg-[#0F172A] flex flex-col items-center justify-center transition-opacity duration-500">
+      <div class="mb-6 flex flex-col items-center">
+        <span class="signal-dot signal-open mb-3" style="width:14px;height:14px;"></span>
+        
+        <h1 class="text-2xl font-display font-black text-white tracking-tight">KAVACH Attention</h1>
+        <p class="text-sm text-slate-400 mt-1 font-mono">Job Card Management System</p>
+      </div>
+      <div class="flex items-center gap-3 mt-2 bg-white/5 px-5 py-2.5 rounded-full border border-white/10">
+        <svg class="animate-spin h-4 w-4 text-amber-400" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+          <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+          <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+        </svg>
+        <span id="splashStatus" class="text-sm font-semibold text-slate-200">Syncing jobcards...</span>
+
+      </div>
+
+    </div>
+  </body>
+</html>

@@ -1,0 +1,36 @@
+this is my JS, html  code  in appscript linked with google sheet.
+
+and i add a new sheet name Gmail consists of [ Section Name,	Station Name,	Station,	Incharge Name,	Mail 1,	Mail 2 &	Mail 3 ]
+if failure occurs send gmail notification to provided gmail id as per Section Name,	Station Name  Incharge Name.
+in future if add new mails and names asper format it will works.
+ 
+add a dropdown for destination in "Common Attention Details" section
+dropdown list is 
+1.Service Engineer
+2.Service Fitter
+3.Service Technician 
+4. (provide a Manual entry)
+
+
+add this  requirements if required:
+
+change the user interface  for best control over no of jobcards 
+
+and it can be used in desktop & mobile also.
+google sheet link: "https://docs.google.com/spreadsheets/d/1_eKCjswYOWLiN4A1xXWXzSQ9sAf_JgizIF6ob0mQLmE/edit?gid=30188805#gid=30188805"
+
+
+notification data is consists of all parameter in Initial failure report. and web app link.
+
+Dynamic Generation: Use the App Script to pull data from your database into a HTML template, then convert it to a Blob object formatted as a PDF. This ensures the output is always clean, formal, and ready for printing or digital archiving.
+
+2. Intelligent Notification Engine
+Don't just send a generic notification; send context-aware alerts that prevent delays.
+
+Routing Logic: Use the "Loco/Station" tag to automatically route notifications to the correct supervisor group.
+
+Escalation Matrix: If an "Initial Failure Report" remains in the Reported state for more than X minutes/hours, the system should automatically trigger a higher-level alert (e.g., to the Control Office).
+
+Actionable Links: Include a direct URL in the notification that opens the specific job card in your app, so the engineer can "Accept" the task with one click.
+
+1. Shift to a "Case Lifecycle" ModelInstead of treating entries as simple rows, treat every incident as a Case that moves through specific states.Status Progression: The app should track the life of a failure: Reported $\rightarrow$ Assigned $\rightarrow$ Under Repair $\rightarrow$ Pending Verification $\rightarrow$ Closed.Automatic Audit Trail: Every time an engineer updates the "Attention Details," the system should automatically timestamp the action and log the user ID. This creates the integrity required for railway safety documentation.
