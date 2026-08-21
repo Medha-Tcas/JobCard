@@ -51,6 +51,21 @@ and may stay `-`.
 ### `WorkClearance` / `WorkTypes`
 Created automatically on first use; no manual setup required.
 
+These two tabs can live in a **separate spreadsheet** from the job cards — handy
+when NMS needs the work board but not access to every job card. Run one of these
+once from the Apps Script editor:
+
+| Function | Effect |
+| --- | --- |
+| `createWorkClearanceSpreadsheet()` | Creates "KAVACH Work Clearance" and points the app at it. Logs the URL. |
+| `setWorkClearanceSpreadsheetId(idOrUrl)` | Points at a sheet you already made. Accepts a full URL or bare id. |
+| `getWorkClearanceSpreadsheetInfo()` | Reports where work data is currently stored. |
+| `clearWorkClearanceSpreadsheetId()` | Reverts to the bound job card spreadsheet. |
+
+With nothing configured it falls back to the bound spreadsheet. Using a separate
+spreadsheet needs the broader Sheets/Drive scope, so Apps Script will ask you to
+re-authorize the first time you run one of these.
+
 ## Notification & escalation
 
 - A new case emails the matching station or shed contacts once, on creation.

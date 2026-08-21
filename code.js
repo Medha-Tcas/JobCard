@@ -50,7 +50,10 @@ const GMAIL_SHEET_NAME = "Gmail";        // Station-based contacts (routes STCAS
 const GMAIL_SHED_SHEET_NAME = "Gmail_Shed"; // Loco Shed-based contacts (routes LTCAS failures)
 const WORK_CLEARANCE_SHEET_NAME = "WorkClearance"; // Live engineer work windows (NMS board)
 const WORK_TYPES_SHEET_NAME = "WorkTypes";         // User-extendable Work-Type options
-// Never treated as a Section - keep every non-jobcard tab listed here.
+// Never treated as a Section - keep every non-jobcard tab listed here. The two
+// Work Clearance tabs normally live in their own spreadsheet (see
+// getWorkClearanceSpreadsheet), but stay listed so they are still excluded when
+// no separate spreadsheet is configured and they fall back to this one.
 const RESERVED_SHEET_NAMES = [GMAIL_SHEET_NAME, GMAIL_SHED_SHEET_NAME, WORK_CLEARANCE_SHEET_NAME, WORK_TYPES_SHEET_NAME];
 const LEGACY_SHEET_NAME = "Sheet1"; // Read-only: shown in case lists, never a save target or Section option
 const DEFAULT_ESCALATION_MINUTES = 60;
@@ -1112,6 +1115,11 @@ function formatTime(timeVal) {
  * Purely informational - there is no approval gate; an entry is visible to NMS
  * the moment it is submitted.
  *
+ * STORAGE: this data can live in its own spreadsheet, separate from the job
+ * cards - run createWorkClearanceSpreadsheet() or setWorkClearanceSpreadsheetId()
+ * once from the Apps Script editor. Unconfigured, it falls back to the bound
+ * spreadsheet. Both tabs below are created automatically on first use.
+ *
  * Sheet "WorkClearance" columns (1-based):
  *  1 clearanceId   6 contactNumber  11 status
  *  2 date          7 teamMembers    12 remarks
@@ -1132,9 +1140,88 @@ const WC_HEADERS = ["clearanceId", "date", "sectionName", "station", "engineerNa
 const DEFAULT_WORK_TYPES = ["Tower Maintenance", "TCAS System Maintenance", "Relay Room Maintenance",
                             "Earth Maintenance", "SMOCIP Maintenance"];
 
+/**
+ * Work Clearance can live in its OWN spreadsheet, separate from the job card
+ * one - useful when NMS should get access to the work board without being given
+ * access to every job card. Point it at one with setWorkClearanceSpreadsheetId()
+ * or createWorkClearanceSpreadsheet(); with nothing configured it falls back to
+ * the bound spreadsheet, so existing setups keep working untouched.
+ */
+function getWorkClearanceSpreadsheet() {
+  var id = PropertiesService.getScriptProperties().getProperty('WORK_CLEARANCE_SPREADSHEET_ID');
+  if (!id) return SpreadsheetApp.getActiveSpreadsheet();
+  try {
+    return SpreadsheetApp.openById(id);
+  } catch (err) {
+    // A bad/inaccessible id must not silently write work entries into the job
+    // card spreadsheet instead - fail loudly so it gets fixed.
+    throw new Error("Cannot open the configured Work Clearance spreadsheet (id: " + id +
+                    "). Check the id and that this account has edit access. " + err.message);
+  }
+}
+
+/** Accepts a full Google Sheets URL or a bare id, and stores it for Work Clearance. */
+function setWorkClearanceSpreadsheetId(idOrUrl) {
+  var raw = (idOrUrl || "").toString().trim();
+  if (!raw) throw new Error("Spreadsheet id or URL is required.");
+
+  var match = raw.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/);
+  var id = match ? match[1] : raw;
+
+  var ss;
+  try {
+    ss = SpreadsheetApp.openById(id);
+  } catch (err) {
+    throw new Error("Could not open that spreadsheet. Check the id/URL and that this account has edit access. " + err.message);
+  }
+
+  PropertiesService.getScriptProperties().setProperty('WORK_CLEARANCE_SPREADSHEET_ID', id);
+  ensureWorkClearanceSheets();
+  Logger.log("Work Clearance now uses: " + ss.getName() + " (" + ss.getUrl() + ")");
+  return { message: "Work Clearance now uses '" + ss.getName() + "'.", id: id, url: ss.getUrl() };
+}
+
+/** Creates a fresh spreadsheet for Work Clearance and points the app at it. */
+function createWorkClearanceSpreadsheet() {
+  var ss = SpreadsheetApp.create("KAVACH Work Clearance");
+  PropertiesService.getScriptProperties().setProperty('WORK_CLEARANCE_SPREADSHEET_ID', ss.getId());
+  ensureWorkClearanceSheets();
+
+  // Drop the empty default tab a new spreadsheet ships with. Only safe here:
+  // in the BOUND spreadsheet "Sheet1" holds legacy job card data.
+  var leftover = ss.getSheetByName(LEGACY_SHEET_NAME);
+  if (leftover && ss.getSheets().length > 1 && leftover.getLastRow() === 0) {
+    ss.deleteSheet(leftover);
+  }
+
+  Logger.log("Created Work Clearance spreadsheet: " + ss.getUrl());
+  return { message: "Created 'KAVACH Work Clearance'.", id: ss.getId(), url: ss.getUrl() };
+}
+
+/** Reverts Work Clearance to the bound job card spreadsheet. */
+function clearWorkClearanceSpreadsheetId() {
+  PropertiesService.getScriptProperties().deleteProperty('WORK_CLEARANCE_SPREADSHEET_ID');
+  Logger.log("Work Clearance reverted to the bound job card spreadsheet.");
+  return { message: "Work Clearance now uses the job card spreadsheet." };
+}
+
+/** Where is Work Clearance data currently stored? Run from the editor to confirm. */
+function getWorkClearanceSpreadsheetInfo() {
+  var id = PropertiesService.getScriptProperties().getProperty('WORK_CLEARANCE_SPREADSHEET_ID');
+  var ss = getWorkClearanceSpreadsheet();
+  var info = {
+    usingSeparateSpreadsheet: !!id,
+    name: ss.getName(),
+    id: ss.getId(),
+    url: ss.getUrl()
+  };
+  Logger.log(JSON.stringify(info, null, 2));
+  return info;
+}
+
 /** Creates the WorkClearance / WorkTypes sheets on first use so no manual setup is needed. */
 function ensureWorkClearanceSheets() {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var ss = getWorkClearanceSpreadsheet();
 
   var wcSheet = ss.getSheetByName(WORK_CLEARANCE_SHEET_NAME);
   if (!wcSheet) {
